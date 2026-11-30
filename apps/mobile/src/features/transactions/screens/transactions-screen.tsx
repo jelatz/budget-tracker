@@ -11,12 +11,16 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   DEFAULT_CURRENCY,
+  filterTransactionsByMonth,
   formatMinorUnits,
+  formatPeriodMonthLabel,
   getAccountTypeLabel,
-  isTransactionInPeriod,
+  getAvailableTransactionMonths,
+  getLocalPeriodMonth,
+  shiftPeriodMonth,
   type Account,
   type Category,
-  type DashboardPeriod,
+  type PeriodMonth,
   type Transaction,
   type TransactionType,
 } from '@repo/contracts';
@@ -43,14 +47,6 @@ import {
 } from '../hooks/use-transactions';
 
 type FilterType = 'ALL' | TransactionType;
-type SpendingPeriod = 'TODAY' | DashboardPeriod;
-
-const PERIOD_OPTIONS: readonly { key: SpendingPeriod; label: string }[] = [
-  { key: 'TODAY', label: 'Today' },
-  { key: 'LAST_7_DAYS', label: '7 Days' },
-  { key: 'THIS_MONTH', label: 'This Month' },
-  { key: 'ALL_TIME', label: 'All Time' },
-] as const;
 
 const FILTER_OPTIONS: readonly { key: FilterType; label: string }[] = [
   { key: 'ALL', label: 'All' },
@@ -65,20 +61,6 @@ function isSameLocalDay(a: Date, b: Date): boolean {
     a.getMonth() === b.getMonth() &&
     a.getDate() === b.getDate()
   );
-}
-
-function isTransactionInSpendingPeriod(
-  occurredAt: string,
-  period: SpendingPeriod,
-): boolean {
-  if (period === 'TODAY') {
-    const d = new Date(occurredAt);
-    if (Number.isNaN(d.getTime())) {
-      return false;
-    }
-    return isSameLocalDay(d, new Date());
-  }
-  return isTransactionInPeriod(occurredAt, period);
 }
 
 function formatTxDate(isoString: string): string {
@@ -114,12 +96,14 @@ export interface TransactionsScreenProps {
   initialAccountId?: string;
   initialType?: TransactionType;
   initialCategoryId?: string;
+  initialMonth?: PeriodMonth;
 }
 
 export function TransactionsScreen({
   initialAccountId,
   initialType,
   initialCategoryId,
+  initialMonth,
 }: TransactionsScreenProps = {}) {
   const { isAuthenticated } = useRequireAuth();
   const theme = useTheme();
@@ -128,7 +112,10 @@ export function TransactionsScreen({
   const { width: windowWidth } = useWindowDimensions();
   const isWide = windowWidth >= 768;
 
-  const [period, setPeriod] = useState<SpendingPeriod>('THIS_MONTH');
+  const currentMonth = getLocalPeriodMonth();
+  const [selectedMonth, setSelectedMonth] = useState<PeriodMonth>(
+    () => initialMonth ?? getLocalPeriodMonth(),
+  );
   const [filter, setFilter] = useState<FilterType>(initialType ?? 'ALL');
   const [accountFilter, setAccountFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>(
@@ -167,6 +154,12 @@ export function TransactionsScreen({
     }
   }, [initialCategoryId]);
 
+  useEffect(() => {
+    if (initialMonth) {
+      setSelectedMonth(initialMonth);
+    }
+  }, [initialMonth]);
+
   const accountLookup = useMemo(() => {
     const map = new Map<string, Account>();
     for (const acc of accounts) {
@@ -196,47 +189,58 @@ export function TransactionsScreen({
     );
   }, [transactions, accountFilter]);
 
+  const isCurrentMonth = selectedMonth === currentMonth;
+  const selectedMonthLongLabel = formatPeriodMonthLabel(selectedMonth, 'long');
+  const selectedMonthShortLabel = formatPeriodMonthLabel(selectedMonth, 'short');
+
+  const availableMonths = useMemo(
+    () => getAvailableTransactionMonths(accountScopedTransactions, currentMonth),
+    [accountScopedTransactions, currentMonth],
+  );
+  const latestSelectableMonth = availableMonths[0]?.periodMonth ?? currentMonth;
+  const canGoNextMonth = selectedMonth < latestSelectableMonth;
+
+  const monthAndAccountTransactions = useMemo(() => {
+    return filterTransactionsByMonth(accountScopedTransactions, selectedMonth);
+  }, [accountScopedTransactions, selectedMonth]);
+
   const summaryKpis = useMemo(() => {
     let spentTodayMinor = 0;
-    let spentThisMonthMinor = 0;
-    let incomeThisMonthMinor = 0;
+    let spentMonthMinor = 0;
+    let incomeMonthMinor = 0;
     const now = new Date();
 
     for (const tx of accountScopedTransactions) {
+      if (tx.type !== 'EXPENSE') {
+        continue;
+      }
       const txDate = new Date(tx.occurredAt);
+      if (!Number.isNaN(txDate.getTime()) && isSameLocalDay(txDate, now)) {
+        spentTodayMinor += tx.amountMinor;
+      }
+    }
+
+    for (const tx of monthAndAccountTransactions) {
       if (tx.type === 'EXPENSE') {
-        if (!Number.isNaN(txDate.getTime()) && isSameLocalDay(txDate, now)) {
-          spentTodayMinor += tx.amountMinor;
-        }
-        if (isTransactionInPeriod(tx.occurredAt, 'THIS_MONTH')) {
-          spentThisMonthMinor += tx.amountMinor;
-        }
-      } else if (
-        tx.type === 'INCOME' &&
-        isTransactionInPeriod(tx.occurredAt, 'THIS_MONTH')
-      ) {
-        incomeThisMonthMinor += tx.amountMinor;
+        spentMonthMinor += tx.amountMinor;
+      } else if (tx.type === 'INCOME') {
+        incomeMonthMinor += tx.amountMinor;
       }
     }
 
     return {
       spentTodayMinor,
-      spentThisMonthMinor,
-      incomeThisMonthMinor,
+      spentMonthMinor,
+      incomeMonthMinor,
+      netMonthMinor: incomeMonthMinor - spentMonthMinor,
     };
-  }, [accountScopedTransactions]);
-
-  const periodAndAccountTransactions = useMemo(() => {
-    return accountScopedTransactions.filter((tx) =>
-      isTransactionInSpendingPeriod(tx.occurredAt, period),
-    );
-  }, [accountScopedTransactions, period]);
+  }, [accountScopedTransactions, monthAndAccountTransactions]);
 
   const categoryBreakdown = useMemo(() => {
     const totals = new Map<string, number>();
     let totalSpentMinor = 0;
 
-    for (const tx of periodAndAccountTransactions) {
+    for (const tx of monthAndAccountTransactions) {
       if (tx.type !== 'EXPENSE') {
         continue;
       }
@@ -260,12 +264,12 @@ export function TransactionsScreen({
         };
       })
       .sort((a, b) => b.amountMinor - a.amountMinor);
-  }, [periodAndAccountTransactions, categoryLookup, theme.primary]);
+  }, [monthAndAccountTransactions, categoryLookup, theme.primary]);
 
   const filteredTransactions = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
 
-    return periodAndAccountTransactions
+    return monthAndAccountTransactions
       .filter((tx) => {
         if (filter !== 'ALL' && tx.type !== filter) {
           return false;
@@ -313,7 +317,7 @@ export function TransactionsScreen({
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
   }, [
-    periodAndAccountTransactions,
+    monthAndAccountTransactions,
     filter,
     categoryFilter,
     searchQuery,
@@ -355,7 +359,7 @@ export function TransactionsScreen({
   };
 
   const handleResetFilters = () => {
-    setPeriod('THIS_MONTH');
+    setSelectedMonth(currentMonth);
     setFilter('ALL');
     setAccountFilter('ALL');
     setCategoryFilter('ALL');
@@ -365,13 +369,6 @@ export function TransactionsScreen({
   if (!isAuthenticated) {
     return null;
   }
-
-  const hasActiveFilters =
-    period !== 'THIS_MONTH' ||
-    filter !== 'ALL' ||
-    accountFilter !== 'ALL' ||
-    categoryFilter !== 'ALL' ||
-    searchQuery.trim().length > 0;
 
   const summaryCurrency = selectedAccount?.currency ?? DEFAULT_CURRENCY;
   const scrollBottomPadding = Math.max(40, BottomTabInset + insets.bottom + 28);
@@ -420,7 +417,7 @@ export function TransactionsScreen({
             </Pressable>
           </View>
 
-          {/* Summary Strip: Today, This Month, Income This Month */}
+          {/* Summary Strip: Today (or Monthly Net), Spent, Income */}
           <View className="flex-row flex-wrap gap-3 mb-4">
             <View
               className={`${
@@ -428,15 +425,23 @@ export function TransactionsScreen({
               } p-3.5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark`}
             >
               <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                Spent Today
+                {isCurrentMonth ? 'Spent Today' : `Net (${selectedMonthShortLabel})`}
               </ThemedText>
               <ThemedText
                 numeric
                 style={TABULAR_NUMS_STYLE}
-                className="text-base sm:text-lg font-extrabold text-ledger-terracotta dark:text-ledger-terracotta-dark mt-1"
+                className={`text-base sm:text-lg font-extrabold mt-1 ${
+                  isCurrentMonth || summaryKpis.netMonthMinor < 0
+                    ? 'text-ledger-terracotta dark:text-ledger-terracotta-dark'
+                    : 'text-ledger-pine dark:text-ledger-pine-dark'
+                }`}
                 numberOfLines={1}
               >
-                {formatMinorUnits(summaryKpis.spentTodayMinor, summaryCurrency)}
+                {isCurrentMonth
+                  ? formatMinorUnits(summaryKpis.spentTodayMinor, summaryCurrency)
+                  : summaryKpis.netMonthMinor >= 0
+                    ? `+${formatMinorUnits(summaryKpis.netMonthMinor, summaryCurrency)}`
+                    : formatMinorUnits(summaryKpis.netMonthMinor, summaryCurrency)}
               </ThemedText>
             </View>
 
@@ -446,7 +451,7 @@ export function TransactionsScreen({
               } p-3.5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark`}
             >
               <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                Spent This Month
+                {isCurrentMonth ? 'Spent This Month' : `Spent (${selectedMonthShortLabel})`}
               </ThemedText>
               <ThemedText
                 numeric
@@ -454,7 +459,7 @@ export function TransactionsScreen({
                 className="text-base sm:text-lg font-extrabold text-ledger-ink dark:text-ledger-ink-dark mt-1"
                 numberOfLines={1}
               >
-                {formatMinorUnits(summaryKpis.spentThisMonthMinor, summaryCurrency)}
+                {formatMinorUnits(summaryKpis.spentMonthMinor, summaryCurrency)}
               </ThemedText>
             </View>
 
@@ -464,7 +469,7 @@ export function TransactionsScreen({
               } p-3.5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark`}
             >
               <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                Income This Month
+                {isCurrentMonth ? 'Income This Month' : `Income (${selectedMonthShortLabel})`}
               </ThemedText>
               <ThemedText
                 numeric
@@ -472,44 +477,128 @@ export function TransactionsScreen({
                 className="text-base sm:text-lg font-extrabold text-ledger-pine dark:text-ledger-pine-dark mt-1"
                 numberOfLines={1}
               >
-                +{formatMinorUnits(summaryKpis.incomeThisMonthMinor, summaryCurrency)}
+                +{formatMinorUnits(summaryKpis.incomeMonthMinor, summaryCurrency)}
               </ThemedText>
             </View>
           </View>
 
-          {/* Segmented Period Selector */}
-          <View
-            accessibilityRole="tablist"
-            className="flex-row p-1 rounded-2xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark mb-4"
-          >
-            {PERIOD_OPTIONS.map((opt) => {
-              const isSelected = period === opt.key;
-              return (
+          {/* Month Filter Stepper & Quick-Jump Month Chips */}
+          <View className="p-3 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark mb-4 gap-2.5">
+            <View className="flex-row items-center justify-between gap-2">
+              <Pressable
+                onPress={() => setSelectedMonth((prev) => shiftPeriodMonth(prev, -1))}
+                accessibilityRole="button"
+                accessibilityLabel="Previous month"
+                className="min-h-[44px] min-w-[44px] rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-75"
+              >
+                <AppIcon name="chevronLeft" size={18} color={theme.text} />
+              </Pressable>
+
+              {isCurrentMonth ? (
+                <View className="flex-1 min-h-[44px] px-2 items-center justify-center">
+                  <View className="flex-row items-center gap-1.5">
+                    <AppIcon name="calendar" size={14} color={theme.textSecondary} />
+                    <ThemedText
+                      numberOfLines={1}
+                      className="text-sm font-extrabold text-ledger-ink dark:text-ledger-ink-dark"
+                    >
+                      {selectedMonthLongLabel}
+                    </ThemedText>
+                  </View>
+                  <ThemedText className="text-[11px] font-semibold text-ledger-pine dark:text-ledger-pine-dark">
+                    Current Month
+                  </ThemedText>
+                </View>
+              ) : (
                 <Pressable
-                  key={opt.key}
-                  onPress={() => setPeriod(opt.key)}
-                  accessibilityRole="tab"
-                  accessibilityLabel={`Filter period ${opt.label}`}
-                  accessibilityState={{ selected: isSelected }}
-                  className={`flex-1 min-h-[44px] px-2 py-2 rounded-xl items-center justify-center ${
-                    isSelected
-                      ? 'bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark'
-                      : 'active:opacity-75'
-                  }`}
+                  onPress={() => setSelectedMonth(currentMonth)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Jump to current month"
+                  className="flex-1 min-h-[44px] px-2 items-center justify-center rounded-xl active:opacity-75"
                 >
-                  <ThemedText
-                    numberOfLines={1}
-                    className={`text-xs font-bold ${
-                      isSelected
-                        ? 'text-ledger-ink dark:text-ledger-ink-dark'
-                        : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
-                    }`}
-                  >
-                    {opt.label}
+                  <View className="flex-row items-center gap-1.5">
+                    <AppIcon name="calendar" size={14} color={theme.textSecondary} />
+                    <ThemedText
+                      numberOfLines={1}
+                      className="text-sm font-extrabold text-ledger-ink dark:text-ledger-ink-dark"
+                    >
+                      {selectedMonthLongLabel}
+                    </ThemedText>
+                  </View>
+                  <ThemedText className="text-[11px] font-bold text-brand-500 dark:text-brand-400">
+                    Tap for Current Month
                   </ThemedText>
                 </Pressable>
-              );
-            })}
+              )}
+
+              <Pressable
+                onPress={() => setSelectedMonth((prev) => shiftPeriodMonth(prev, 1))}
+                disabled={!canGoNextMonth}
+                accessibilityRole="button"
+                accessibilityLabel="Next month"
+                accessibilityState={{ disabled: !canGoNextMonth }}
+                className={`min-h-[44px] min-w-[44px] rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center ${
+                  canGoNextMonth ? 'active:opacity-75' : 'opacity-40'
+                }`}
+              >
+                <AppIcon
+                  name="chevronRight"
+                  size={18}
+                  color={canGoNextMonth ? theme.text : theme.textMuted}
+                />
+              </Pressable>
+            </View>
+
+            {availableMonths.length > 1 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerClassName="py-0.5"
+              >
+                {availableMonths.map((item) => {
+                  const isSelected = selectedMonth === item.periodMonth;
+                  const shortLabel = formatPeriodMonthLabel(item.periodMonth, 'short');
+                  return (
+                    <Pressable
+                      key={item.periodMonth}
+                      onPress={() => setSelectedMonth(item.periodMonth)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Show entries for ${formatPeriodMonthLabel(
+                        item.periodMonth,
+                        'long',
+                      )} (${item.count})`}
+                      accessibilityState={{ selected: isSelected }}
+                      className={`min-h-[44px] px-3.5 py-2 rounded-full border mr-2 flex-row items-center justify-center gap-1.5 active:opacity-80 ${
+                        isSelected
+                          ? 'bg-brand-500 dark:bg-brand-400 border-brand-500 dark:border-brand-400'
+                          : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark'
+                      }`}
+                    >
+                      <ThemedText
+                        className={`text-xs font-bold ${
+                          isSelected
+                            ? 'text-ledger-canvas dark:text-brand-900'
+                            : 'text-ledger-ink dark:text-ledger-ink-dark'
+                        }`}
+                      >
+                        {shortLabel}
+                      </ThemedText>
+                      <ThemedText
+                        numeric
+                        style={TABULAR_NUMS_STYLE}
+                        className={`text-[11px] font-semibold ${
+                          isSelected
+                            ? 'text-ledger-canvas dark:text-brand-900 opacity-90'
+                            : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
+                        }`}
+                      >
+                        · {item.count}
+                      </ThemedText>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
           </View>
 
           {/* Interactive Category Breakdown Pills */}
@@ -517,7 +606,7 @@ export function TransactionsScreen({
             <View className="p-4 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark mb-4 gap-2.5">
               <View className="flex-row items-center justify-between">
                 <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                  Where Money Went ({PERIOD_OPTIONS.find((p) => p.key === period)?.label})
+                  Where Money Went ({selectedMonthShortLabel})
                 </ThemedText>
                 {categoryFilter !== 'ALL' ? (
                   <Pressable
@@ -713,7 +802,7 @@ export function TransactionsScreen({
           {/* Transactions List Count Header */}
           <View className="flex-row items-center justify-between mb-3">
             <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-              Entries
+              Entries · {selectedMonthShortLabel}
             </ThemedText>
             <ThemedText
               numeric
@@ -756,25 +845,22 @@ export function TransactionsScreen({
             <View className="p-8 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark items-center gap-3 mt-2">
               <AppIcon name="expenses" size={28} color={theme.textMuted} />
               <ThemedText className="text-lg font-bold text-ledger-ink dark:text-ledger-ink-dark text-center">
-                No Entries Found
+                {transactions.length === 0
+                  ? 'No Entries Found'
+                  : monthAndAccountTransactions.length === 0
+                    ? `No Entries in ${selectedMonthLongLabel}`
+                    : 'No Matching Entries'}
               </ThemedText>
               <ThemedText className="text-sm font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary text-center max-w-[300px] leading-relaxed">
                 {transactions.length === 0
                   ? 'Tap Add Entry to log your first expense, credit card swipe, or salary payout.'
-                  : 'No entries match your active period, category, account, or search filter.'}
+                  : monthAndAccountTransactions.length === 0
+                    ? `There are no entries recorded for ${selectedMonthLongLabel}${
+                        accountFilter !== 'ALL' ? ` in ${selectedAccountName}` : ''
+                      }.`
+                    : `No entries in ${selectedMonthLongLabel} match your active type, category, account, or search filter.`}
               </ThemedText>
-              {transactions.length > 0 || hasActiveFilters ? (
-                <Pressable
-                  onPress={handleResetFilters}
-                  accessibilityRole="button"
-                  accessibilityLabel="Reset Filters"
-                  className="min-h-[44px] bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark active:opacity-80 px-6 py-3 rounded-xl mt-2 items-center justify-center"
-                >
-                  <ThemedText className="text-ledger-ink dark:text-ledger-ink-dark font-bold text-sm">
-                    Reset Filters
-                  </ThemedText>
-                </Pressable>
-              ) : (
+              {transactions.length === 0 ? (
                 <Pressable
                   onPress={handleOpenAdd}
                   accessibilityRole="button"
@@ -783,6 +869,55 @@ export function TransactionsScreen({
                 >
                   <ThemedText className="text-ledger-canvas dark:text-brand-900 font-bold text-sm">
                     Add First Entry
+                  </ThemedText>
+                </Pressable>
+              ) : monthAndAccountTransactions.length === 0 ? (
+                <View className="flex-row flex-wrap items-center justify-center gap-2.5 mt-2">
+                  {!isCurrentMonth ? (
+                    <Pressable
+                      onPress={() => setSelectedMonth(currentMonth)}
+                      accessibilityRole="button"
+                      accessibilityLabel="Back to Current Month"
+                      className="min-h-[44px] bg-brand-500 dark:bg-brand-400 active:opacity-90 px-5 py-3 rounded-xl items-center justify-center"
+                    >
+                      <ThemedText className="text-ledger-canvas dark:text-brand-900 font-bold text-sm">
+                        Back to Current Month
+                      </ThemedText>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      onPress={handleOpenAdd}
+                      accessibilityRole="button"
+                      accessibilityLabel="Add Entry"
+                      className="min-h-[44px] bg-brand-500 dark:bg-brand-400 active:opacity-90 px-5 py-3 rounded-xl items-center justify-center"
+                    >
+                      <ThemedText className="text-ledger-canvas dark:text-brand-900 font-bold text-sm">
+                        Add Entry
+                      </ThemedText>
+                    </Pressable>
+                  )}
+                  {accountFilter !== 'ALL' ? (
+                    <Pressable
+                      onPress={handleResetFilters}
+                      accessibilityRole="button"
+                      accessibilityLabel="Reset Filters"
+                      className="min-h-[44px] bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark active:opacity-80 px-5 py-3 rounded-xl items-center justify-center"
+                    >
+                      <ThemedText className="text-ledger-ink dark:text-ledger-ink-dark font-bold text-sm">
+                        Reset Filters
+                      </ThemedText>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : (
+                <Pressable
+                  onPress={handleResetFilters}
+                  accessibilityRole="button"
+                  accessibilityLabel="Reset Filters"
+                  className="min-h-[44px] bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark active:opacity-80 px-6 py-3 rounded-xl mt-2 items-center justify-center"
+                >
+                  <ThemedText className="text-ledger-ink dark:text-ledger-ink-dark font-bold text-sm">
+                    Reset Filters
                   </ThemedText>
                 </Pressable>
               )}

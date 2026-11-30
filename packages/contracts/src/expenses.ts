@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isTransactionInPeriod, type DashboardPeriod } from './dashboard';
+import { periodMonthSchema, type PeriodMonth } from './recurring.schema';
 import type { Account, Category, Transaction } from './transactions.schema';
 
 export const recordedExpenseTypeFilterSchema = z.enum(['ALL', 'ONE_TIME', 'SCHEDULED']);
@@ -275,4 +276,135 @@ export function computeExpenseSummary(params: {
     topCategory: rankedCategories[0] ?? null,
     categoryCounts,
   };
+}
+
+const LONG_MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+const SHORT_MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+export interface MonthEntryBucket {
+  periodMonth: PeriodMonth;
+  count: number;
+}
+
+/**
+ * Formats a Date into local YYYY-MM period month string.
+ */
+export function getLocalPeriodMonth(date: Date = new Date()): PeriodMonth {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
+/**
+ * Extracts the local YYYY-MM period month from an ISO timestamp, or null if invalid.
+ */
+export function getTransactionLocalPeriodMonth(occurredAtIso: string): PeriodMonth | null {
+  const parsed = new Date(occurredAtIso);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  return getLocalPeriodMonth(parsed);
+}
+
+/**
+ * Returns true if the ISO timestamp falls in the given local YYYY-MM period month.
+ */
+export function isTransactionInLocalMonth(
+  occurredAtIso: string,
+  periodMonth: PeriodMonth,
+): boolean {
+  return getTransactionLocalPeriodMonth(occurredAtIso) === periodMonth;
+}
+
+/**
+ * Shifts a YYYY-MM period month by deltaMonths (positive or negative) using day 1 at local noon.
+ */
+export function shiftPeriodMonth(periodMonth: PeriodMonth, deltaMonths: number): PeriodMonth {
+  const parsed = periodMonthSchema.safeParse(periodMonth);
+  if (!parsed.success) {
+    return periodMonth;
+  }
+  const [yearStr, monthStr] = parsed.data.split('-');
+  const year = Number.parseInt(yearStr, 10);
+  const month = Number.parseInt(monthStr, 10);
+  const shifted = new Date(year, month - 1 + deltaMonths, 1, 12, 0, 0, 0);
+  return getLocalPeriodMonth(shifted);
+}
+
+/**
+ * Formats a YYYY-MM period month as a human-readable month/year label without locale drift.
+ */
+export function formatPeriodMonthLabel(
+  periodMonth: PeriodMonth,
+  style: 'long' | 'short' = 'long',
+): string {
+  const parsed = periodMonthSchema.safeParse(periodMonth);
+  if (!parsed.success) {
+    return periodMonth;
+  }
+  const [yearStr, monthStr] = parsed.data.split('-');
+  const monthIndex = Number.parseInt(monthStr, 10) - 1;
+  const names = style === 'short' ? SHORT_MONTH_NAMES : LONG_MONTH_NAMES;
+  const monthName = names[monthIndex] ?? monthStr;
+  return `${monthName} ${yearStr}`;
+}
+
+/**
+ * Aggregates transaction counts per local YYYY-MM month, always including currentMonth, sorted newest-first.
+ */
+export function getAvailableTransactionMonths(
+  transactions: readonly Pick<Transaction, 'occurredAt'>[],
+  currentMonth: PeriodMonth = getLocalPeriodMonth(),
+): MonthEntryBucket[] {
+  const counts = new Map<PeriodMonth, number>();
+  counts.set(currentMonth, 0);
+
+  for (const tx of transactions) {
+    const month = getTransactionLocalPeriodMonth(tx.occurredAt);
+    if (!month) {
+      continue;
+    }
+    counts.set(month, (counts.get(month) ?? 0) + 1);
+  }
+
+  return Array.from(counts.entries())
+    .map(([periodMonth, count]) => ({ periodMonth, count }))
+    .sort((a, b) => b.periodMonth.localeCompare(a.periodMonth));
+}
+
+/**
+ * Filters transactions strictly to those occurring in the specified local YYYY-MM period month.
+ */
+export function filterTransactionsByMonth<T extends Pick<Transaction, 'occurredAt'>>(
+  transactions: readonly T[],
+  periodMonth: PeriodMonth,
+): T[] {
+  return transactions.filter((tx) => isTransactionInLocalMonth(tx.occurredAt, periodMonth));
 }

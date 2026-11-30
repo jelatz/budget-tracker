@@ -8,9 +8,16 @@ import {
   DEFAULT_CURRENCY,
   expenseMatchesCategory,
   filterExpenses,
+  filterTransactionsByMonth,
   formatDateInputValue,
+  formatPeriodMonthLabel,
+  getAvailableTransactionMonths,
+  getLocalPeriodMonth,
+  getTransactionLocalPeriodMonth,
   isScheduledRecordedExpense,
+  isTransactionInLocalMonth,
   parseDateInputToIso,
+  shiftPeriodMonth,
   updateTransactionInputSchema,
   type Transaction,
 } from '../index';
@@ -202,5 +209,79 @@ describe('Expense Filtering & Summary Engine', () => {
         now: fixedNow,
       }).map((t) => t.id),
     ).toEqual(['tx-loan-payment']);
+  });
+});
+
+describe('Monthly Spending Filter Helpers', () => {
+  it('extracts local YYYY-MM period months and handles invalid timestamps', () => {
+    const sampleDate = new Date(2026, 10, 30, 23, 30, 0);
+    expect(getLocalPeriodMonth(sampleDate)).toBe('2026-11');
+    expect(getTransactionLocalPeriodMonth(sampleDate.toISOString())).toBe('2026-11');
+    expect(getTransactionLocalPeriodMonth('not-a-timestamp')).toBeNull();
+  });
+
+  it('filters transactions strictly to the selected local month', () => {
+    const novTx: Transaction = {
+      id: 'tx-nov',
+      type: 'EXPENSE',
+      amountMinor: 1000,
+      currency: DEFAULT_CURRENCY,
+      accountId: 'account-bank',
+      categoryId: 'cat-daily-living',
+      occurredAt: new Date(2026, 10, 15, 12, 0, 0).toISOString(),
+      createdAt: new Date(2026, 10, 15, 12, 0, 0).toISOString(),
+    };
+    const octTx: Transaction = {
+      ...novTx,
+      id: 'tx-oct',
+      occurredAt: new Date(2026, 9, 31, 12, 0, 0).toISOString(),
+      createdAt: new Date(2026, 9, 31, 12, 0, 0).toISOString(),
+    };
+    const decTx: Transaction = {
+      ...novTx,
+      id: 'tx-dec',
+      occurredAt: new Date(2026, 11, 1, 12, 0, 0).toISOString(),
+      createdAt: new Date(2026, 11, 1, 12, 0, 0).toISOString(),
+    };
+    const invalidTx = { ...novTx, id: 'tx-bad', occurredAt: 'invalid-date' };
+
+    expect(isTransactionInLocalMonth(novTx.occurredAt, '2026-11')).toBe(true);
+    expect(isTransactionInLocalMonth(octTx.occurredAt, '2026-11')).toBe(false);
+    expect(isTransactionInLocalMonth(invalidTx.occurredAt, '2026-11')).toBe(false);
+
+    const list = [octTx, novTx, decTx, invalidTx];
+    expect(filterTransactionsByMonth(list, '2026-11').map((t) => t.id)).toEqual(['tx-nov']);
+    expect(filterTransactionsByMonth(list, '2026-10').map((t) => t.id)).toEqual(['tx-oct']);
+    expect(filterTransactionsByMonth(list, '2026-09')).toEqual([]);
+  });
+
+  it('shifts period months across year boundaries and falls back on invalid input', () => {
+    expect(shiftPeriodMonth('2026-11', -1)).toBe('2026-10');
+    expect(shiftPeriodMonth('2026-12', 1)).toBe('2027-01');
+    expect(shiftPeriodMonth('2026-01', -1)).toBe('2025-12');
+    expect(shiftPeriodMonth('2026-11', -14)).toBe('2025-09');
+    expect(shiftPeriodMonth('invalid', 1)).toBe('invalid');
+  });
+
+  it('formats long and short period month labels and falls back on invalid input', () => {
+    expect(formatPeriodMonthLabel('2026-11', 'long')).toBe('November 2026');
+    expect(formatPeriodMonthLabel('2026-11', 'short')).toBe('Nov 2026');
+    expect(formatPeriodMonthLabel('2026-01', 'long')).toBe('January 2026');
+    expect(formatPeriodMonthLabel('bad-month', 'long')).toBe('bad-month');
+  });
+
+  it('aggregates available months sorted newest-first and always includes currentMonth', () => {
+    const txs = [
+      { occurredAt: new Date(2026, 9, 5, 10, 0, 0).toISOString() },
+      { occurredAt: new Date(2026, 9, 20, 10, 0, 0).toISOString() },
+      { occurredAt: new Date(2026, 7, 1, 10, 0, 0).toISOString() },
+      { occurredAt: 'invalid-iso' },
+    ];
+
+    expect(getAvailableTransactionMonths(txs, '2026-11')).toEqual([
+      { periodMonth: '2026-11', count: 0 },
+      { periodMonth: '2026-10', count: 2 },
+      { periodMonth: '2026-08', count: 1 },
+    ]);
   });
 });
