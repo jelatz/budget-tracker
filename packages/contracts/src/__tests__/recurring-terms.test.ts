@@ -27,6 +27,7 @@ const BASE_COMMITMENT: RecurringCommitment = {
   isAutoPaid: false,
   isActive: true,
   paidInstallments: 0,
+  advanceCreditMinor: 0,
 };
 
 describe('recurring commitment terms & due labels', () => {

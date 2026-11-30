@@ -42,6 +42,7 @@ import {
   useUnpayRecurringCommitment,
 } from '@/features/transactions/hooks/use-transactions';
 
+import { CashAdvanceModal } from '../components/cash-advance-modal';
 import { CreditCardDebtCard } from '../components/credit-card-debt-card';
 import { ObligationCard } from '../components/obligation-card';
 import { ObligationFormModal } from '../components/obligation-form-modal';
@@ -164,6 +165,8 @@ export function DebtsScreen({ initialTab = 'ALL' }: DebtsScreenProps = {}) {
     commitment: RecurringCommitment;
     mode: 'pay' | 'advance';
   } | null>(null);
+  const [advancingCommitment, setAdvancingCommitment] =
+    useState<RecurringCommitment | null>(null);
 
   const { overview, nextPaydayDate, accounts, isLoading, isError, refetch } =
     useDebtOverview();
@@ -825,7 +828,7 @@ export function DebtsScreen({ initialTab = 'ALL' }: DebtsScreenProps = {}) {
                           </View>
                         </View>
                         <ThemedText className="text-xs font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary mt-0.5">
-                          Editable monthly bill amounts
+                          Editable recurring bill amounts
                         </ThemedText>
                       </View>
                     </Pressable>
@@ -873,6 +876,7 @@ export function DebtsScreen({ initialTab = 'ALL' }: DebtsScreenProps = {}) {
                                     mode: 'advance',
                                   })
                                 }
+                                onCashAdvance={() => setAdvancingCommitment(bill)}
                                 onUnpay={() => handleUnpayObligation(bill)}
                                 onEdit={() => {
                                   setEditingCommitment(bill);
@@ -923,6 +927,14 @@ export function DebtsScreen({ initialTab = 'ALL' }: DebtsScreenProps = {}) {
           accounts={accounts}
           onClose={() => setPayingModalState(null)}
           onPaid={showSuccess}
+        />
+
+        <CashAdvanceModal
+          visible={advancingCommitment !== null}
+          commitment={advancingCommitment}
+          accounts={accounts}
+          onClose={() => setAdvancingCommitment(null)}
+          onSaved={(msg) => showSuccess(msg)}
         />
       </SafeAreaView>
     </ThemedView>

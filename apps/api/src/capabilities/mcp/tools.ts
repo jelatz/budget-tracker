@@ -1,12 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  computeCommitmentNetPayment,
   computeCreditCardBillSummary,
   computeSafeToSpend,
+  formatCalendarDateShort,
   formatCalendarDateString,
   formatMinorUnits,
   getCommitmentDueStatus,
   getNextPaydayHorizonDate,
+  isCommitmentPaidForPeriod,
   isCommitmentPaidOff,
+  isSubMonthlyFrequency,
   MAX_SAFE_MONEY_MINOR,
   parseCalendarDate,
   parseDecimalToMinorUnits,
@@ -208,9 +212,9 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         },
         amount: {
           type: 'number',
-          exclusiveMinimum: 0,
+          minimum: 0,
           description:
-            'Optional actual payment amount in major currency units. Defaults to the scheduled obligation amount times cycles.',
+            'Optional actual cash payment amount in major currency units. Defaults to the scheduled obligation amount times cycles minus any applied advance credit (can be 0 if advance credit covers 100%).',
         },
         account: {
           type: 'string',
@@ -235,6 +239,12 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
           default: false,
           description:
             'Set true to advance-pay the next upcoming cycle even if already paid for the current month.',
+        },
+        advanceApplied: {
+          type: 'number',
+          minimum: 0,
+          description:
+            'Optional amount of accumulated cash advance ("bale") credit to deduct from this payment (in major currency units). Defaults to applying as much available advance credit as possible.',
         },
       },
       required: ['obligation'],
@@ -262,6 +272,51 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         },
       },
       required: ['obligation'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: 'record_obligation_advance',
+    title: 'Record Obligation Advance',
+    description:
+      'Record a cash advance ("bale") given against a recurring obligation (e.g. Helper). Required: obligation, amount. Optional: account, occurredAt, note.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        obligation: {
+          type: 'string',
+          minLength: 1,
+          description: 'Obligation name or ID.',
+        },
+        amount: {
+          type: 'number',
+          exclusiveMinimum: 0,
+          description:
+            'Advance amount in major currency units (must be greater than 0, up to 2 decimal places).',
+        },
+        account: {
+          type: 'string',
+          description:
+            'Optional source account name or ID. Defaults to the obligation default account.',
+        },
+        occurredAt: {
+          type: 'string',
+          description:
+            'Optional ISO-8601 timestamp or YYYY-MM-DD date. Defaults to current time.',
+        },
+        note: {
+          type: 'string',
+          maxLength: 280,
+          description: 'Optional short note or memo.',
+        },
+      },
+      required: ['obligation', 'amount'],
       additionalProperties: false,
     },
     annotations: {
@@ -482,15 +537,24 @@ const deleteTransactionArgsSchema = z.object({
 
 const payObligationArgsSchema = z.object({
   obligation: z.string().trim().min(1),
-  amount: z.number().finite().positive().optional(),
+  amount: z.number().finite().nonnegative().optional(),
   account: z.string().trim().min(1).optional(),
   paidAt: z.string().trim().optional(),
   cycles: z.number().int().min(1).max(120).optional(),
   advance: z.boolean().optional(),
+  advanceApplied: z.number().finite().nonnegative().optional(),
 });
 
 const unpayObligationArgsSchema = z.object({
   obligation: z.string().trim().min(1),
+});
+
+const recordObligationAdvanceArgsSchema = z.object({
+  obligation: z.string().trim().min(1),
+  amount: z.number().finite().positive(),
+  account: z.string().trim().min(1).optional(),
+  occurredAt: z.string().trim().optional(),
+  note: z.string().trim().max(280).optional(),
 });
 
 const payCreditCardArgsSchema = z.object({
@@ -545,6 +609,7 @@ function summarizeCommitment(c: RecurringCommitment, now: Date) {
     id: c.id,
     name: c.name,
     kind: c.kind,
+    frequency: c.frequency,
     amountMinor: c.amountMinor,
     amountFormatted: formatMinorUnits(c.amountMinor, c.currency),
     currency: c.currency,
@@ -561,6 +626,12 @@ function summarizeCommitment(c: RecurringCommitment, now: Date) {
     isPaidOff: status.isPaidOff,
     dueState: status.state,
     isActive: c.isActive,
+    advanceCreditMinor: c.advanceCreditMinor ?? 0,
+    advanceCreditFormatted: formatMinorUnits(
+      c.advanceCreditMinor ?? 0,
+      c.currency,
+    ),
+    nextPaymentNetDueMinor: computeCommitmentNetPayment(c, 1).netCashMinor,
   };
 }
 
@@ -1024,18 +1095,22 @@ export async function executeMcpTool(
 
       let actualAmountMinor: number | undefined;
       if (input.amount !== undefined) {
-        const converted = decimalAmountToMinorUnits(input.amount);
-        if (converted === null) {
-          return toolError(
-            'Invalid amount: must be greater than 0 with at most 2 decimal places.',
-            {
-              needsUserInput: true,
-              missingFields: ['amount'],
-              promptForUser: 'Ask the user for a valid positive payment amount.',
-            },
-          );
+        if (input.amount === 0) {
+          actualAmountMinor = 0;
+        } else {
+          const converted = decimalAmountToMinorUnits(input.amount);
+          if (converted === null) {
+            return toolError(
+              'Invalid amount: must be greater than 0 with at most 2 decimal places.',
+              {
+                needsUserInput: true,
+                missingFields: ['amount'],
+                promptForUser: 'Ask the user for a valid positive payment amount.',
+              },
+            );
+          }
+          actualAmountMinor = converted;
         }
-        actualAmountMinor = converted;
       }
 
       const pulled = await requireUserState(deps.syncRepo, deps.userId);
@@ -1061,8 +1136,7 @@ export async function executeMcpTool(
       }
       if (
         !isAdvance &&
-        commitment.lastPaidPeriod &&
-        commitment.lastPaidPeriod >= resolvedDate.periodMonth
+        isCommitmentPaidForPeriod(commitment, resolvedDate.periodMonth)
       ) {
         return toolError(
           `"${commitment.name}" is already marked paid through ${commitment.lastPaidPeriod}. Pass advance: true or cycles > 1 to advance pay.`,
@@ -1075,6 +1149,51 @@ export async function executeMcpTool(
       );
       if (effectiveCycles <= 0) {
         return toolError(`"${commitment.name}" has no remaining installments to pay.`);
+      }
+
+      const grossMinor = commitment.amountMinor * effectiveCycles;
+      let advanceAppliedMinor: number;
+      if (input.advanceApplied !== undefined) {
+        if (input.advanceApplied === 0) {
+          advanceAppliedMinor = 0;
+        } else {
+          const convertedAdvance = decimalAmountToMinorUnits(input.advanceApplied);
+          if (convertedAdvance === null) {
+            return toolError(
+              'Invalid advanceApplied: must be 0 or greater with at most 2 decimal places.',
+              {
+                needsUserInput: true,
+                promptForUser:
+                  'Ask the user for a valid advance credit amount to deduct.',
+              },
+            );
+          }
+          const maxApplicableMinor = Math.min(
+            commitment.advanceCreditMinor ?? 0,
+            grossMinor,
+          );
+          advanceAppliedMinor = Math.max(
+            0,
+            Math.min(maxApplicableMinor, convertedAdvance),
+          );
+        }
+      } else {
+        advanceAppliedMinor = computeCommitmentNetPayment(
+          commitment,
+          effectiveCycles,
+        ).appliedAdvanceMinor;
+      }
+
+      const netCashDueMinor = Math.max(0, grossMinor - advanceAppliedMinor);
+      if (actualAmountMinor === 0 && netCashDueMinor > 0) {
+        return toolError(
+          'Invalid amount: must be greater than 0 when net cash due is positive.',
+          {
+            needsUserInput: true,
+            missingFields: ['amount'],
+            promptForUser: 'Ask the user for a valid positive payment amount.',
+          },
+        );
       }
 
       let accountId: string | undefined;
@@ -1115,7 +1234,10 @@ export async function executeMcpTool(
             cyclesCount: effectiveCycles,
             isAdvancePayment: isAdvance,
             ...(accountId ? { accountId } : {}),
-            ...(actualAmountMinor !== undefined ? { actualAmountMinor } : {}),
+            ...(actualAmountMinor !== undefined && actualAmountMinor > 0
+              ? { actualAmountMinor }
+              : {}),
+            ...(advanceAppliedMinor > 0 ? { advanceAppliedMinor } : {}),
           },
         ],
       });
@@ -1126,17 +1248,30 @@ export async function executeMcpTool(
       const createdTx = pushed.state.transactions.find(
         (t) => t.id === transactionId,
       );
-      const paidMinor = actualAmountMinor ?? commitment.amountMinor * effectiveCycles;
+      const paidMinor =
+        actualAmountMinor ?? Math.max(0, grossMinor - advanceAppliedMinor);
+      const amountLabel =
+        advanceAppliedMinor > 0
+          ? `${formatMinorUnits(paidMinor, commitment.currency)} cash, ${formatMinorUnits(advanceAppliedMinor, commitment.currency)} advance deducted`
+          : formatMinorUnits(paidMinor, commitment.currency);
+      const summary =
+        isSubMonthlyFrequency(commitment.frequency) && updated?.nextDueDate
+          ? isAdvance
+            ? `Advance paid ${commitment.name} for ${effectiveCycles} ${
+                effectiveCycles === 1 ? 'payment' : 'payments'
+              } (${amountLabel}). Next due ${formatCalendarDateShort(updated.nextDueDate)}.`
+            : `Marked ${commitment.name} as paid (${amountLabel}). Next due ${formatCalendarDateShort(updated.nextDueDate)}.`
+          : isAdvance
+            ? `Advance paid ${commitment.name} for ${effectiveCycles} ${
+                effectiveCycles === 1 ? 'cycle' : 'cycles'
+              } through ${updated?.lastPaidPeriod ?? resolvedDate.periodMonth} (${amountLabel}).`
+            : `Marked ${commitment.name} as paid for ${resolvedDate.periodMonth} (${amountLabel}).`;
 
       return toolSuccess({
         revision: pushed.revision,
         obligation: updated ? summarizeCommitment(updated, new Date()) : null,
         transaction: createdTx ?? null,
-        summary: isAdvance
-          ? `Advance paid ${commitment.name} for ${effectiveCycles} ${
-              effectiveCycles === 1 ? 'cycle' : 'cycles'
-            } through ${updated?.lastPaidPeriod ?? resolvedDate.periodMonth} (${formatMinorUnits(paidMinor, commitment.currency)}).`
-          : `Marked ${commitment.name} as paid for ${resolvedDate.periodMonth} (${formatMinorUnits(paidMinor, commitment.currency)}).`,
+        summary,
       });
     }
 
@@ -1216,6 +1351,157 @@ export async function executeMcpTool(
         revision: pushed.revision,
         obligation: updated ? summarizeCommitment(updated, new Date()) : null,
         summary: `Marked ${commitment.name} as unpaid.`,
+      });
+    }
+
+    case 'record_obligation_advance': {
+      const rawObj =
+        typeof args === 'object' && args !== null && !Array.isArray(args)
+          ? (args as Record<string, unknown>)
+          : {};
+      const hasValidObligation =
+        typeof rawObj.obligation === 'string' &&
+        rawObj.obligation.trim().length > 0;
+      const hasValidAmount =
+        typeof rawObj.amount === 'number' &&
+        Number.isFinite(rawObj.amount) &&
+        rawObj.amount > 0;
+
+      const missingFields: string[] = [];
+      if (!hasValidObligation) missingFields.push('obligation');
+      if (!hasValidAmount) missingFields.push('amount');
+
+      if (missingFields.length > 0) {
+        const pulled = await requireUserState(deps.syncRepo, deps.userId);
+        const activeObligations = pulled.state.recurringCommitments
+          .filter((c) => c.isActive && !isCommitmentPaidOff(c))
+          .map((c) => c.name);
+        const availableObligations =
+          activeObligations.length > 0
+            ? activeObligations
+            : pulled.state.recurringCommitments.map((c) => c.name);
+        return toolError(
+          `Missing required field(s): ${missingFields.join(', ')}. Ask the user to provide them instead of guessing.`,
+          {
+            needsUserInput: true,
+            missingFields,
+            promptForUser: `Please ask the user for: ${missingFields.join(', ')}. Do not guess.`,
+            ...(missingFields.includes('obligation')
+              ? { availableObligations }
+              : {}),
+          },
+        );
+      }
+
+      const parsed = recordObligationAdvanceArgsSchema.safeParse(args);
+      if (!parsed.success) {
+        return toolError(
+          parsed.error.issues[0]?.message ??
+            'Invalid record_obligation_advance arguments.',
+          {
+            needsUserInput: true,
+            promptForUser: 'Ask the user to clarify the cash advance details.',
+          },
+        );
+      }
+
+      const input = parsed.data;
+      const amountMinor = decimalAmountToMinorUnits(input.amount);
+      if (amountMinor === null) {
+        return toolError(
+          'Invalid amount: must be greater than 0 with at most 2 decimal places.',
+          {
+            needsUserInput: true,
+            missingFields: ['amount'],
+            promptForUser:
+              'Ask the user for a valid positive advance amount (up to 2 decimal places).',
+          },
+        );
+      }
+
+      const resolvedDate = resolveDateInput(input.occurredAt);
+      if (!resolvedDate) {
+        return toolError(
+          'Invalid occurredAt date. Use ISO-8601 or YYYY-MM-DD format.',
+        );
+      }
+
+      const pulled = await requireUserState(deps.syncRepo, deps.userId);
+      const match = resolveNamedItem(
+        pulled.state.recurringCommitments,
+        input.obligation,
+        'obligation',
+      );
+      if ('error' in match) {
+        return toolError(match.error, {
+          needsUserInput: true,
+          promptForUser:
+            'Ask the user to clarify which obligation the cash advance is for.',
+          availableObligations: match.candidates,
+        });
+      }
+      const commitment = match.item;
+
+      if (isCommitmentPaidOff(commitment)) {
+        return toolError(`"${commitment.name}" is already paid off.`);
+      }
+
+      let accountId: string | undefined;
+      if (input.account) {
+        const accMatch = resolveNamedItem(
+          pulled.state.accounts,
+          input.account,
+          'account',
+        );
+        if ('error' in accMatch) {
+          return toolError(accMatch.error, {
+            needsUserInput: true,
+            promptForUser: 'Ask the user which account to pay the advance from.',
+            availableAccounts: accMatch.candidates,
+          });
+        }
+        if (accMatch.item.currency !== commitment.currency) {
+          return toolError(
+            `Account currency (${accMatch.item.currency}) must match obligation currency (${commitment.currency}).`,
+          );
+        }
+        accountId = accMatch.item.id;
+      }
+
+      const transactionId = `tx-${randomUUID()}`;
+      const pushed = await deps.syncRepo.pushMutations({
+        userId: deps.userId,
+        lastKnownRevision: pulled.revision,
+        mutations: [
+          {
+            opId: `op-mcp-${randomUUID()}`,
+            clientTimestamp: new Date().toISOString(),
+            type: 'commitment.advance',
+            commitmentId: commitment.id,
+            transactionId,
+            amountMinor,
+            occurredAt: resolvedDate.iso,
+            ...(accountId ? { accountId } : {}),
+            ...(input.note ? { note: input.note } : {}),
+          },
+        ],
+      });
+
+      const updated = pushed.state.recurringCommitments.find(
+        (c) => c.id === commitment.id,
+      );
+      const createdTx = pushed.state.transactions.find(
+        (t) => t.id === transactionId,
+      );
+      const totalCreditMinor =
+        updated?.advanceCreditMinor ??
+        (commitment.advanceCreditMinor ?? 0) + amountMinor;
+
+      return toolSuccess({
+        revision: pushed.revision,
+        obligation: updated ? summarizeCommitment(updated, new Date()) : null,
+        transaction: createdTx ?? null,
+        summary: `Recorded cash advance of ${formatMinorUnits(amountMinor, commitment.currency)} for ${commitment.name}. Total advance credit: ${formatMinorUnits(totalCreditMinor, commitment.currency)}.`,
       });
     }
 

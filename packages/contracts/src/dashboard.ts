@@ -1,8 +1,12 @@
 import { z } from 'zod';
 import {
+  countPaidSubMonthlyOccurrencesInPeriod,
   formatCalendarDateString,
   getCommitmentDueStatus,
+  getRemainingCommitmentNetDueBreakdown,
+  isCommitmentPaidForPeriod,
   isCommitmentPaidOff,
+  isSubMonthlyFrequency,
   parseCalendarDate,
   type CommitmentDueState,
   type RecurringCommitment,
@@ -309,10 +313,19 @@ export function summarizeMonthlyPayables(
   const remainingItems: MonthlyPayableItem[] = [];
 
   for (const c of commitments) {
-    if (c.lastPaidPeriod && c.lastPaidPeriod >= period) {
-      paidMinor += c.amountMinor;
+    if (isCommitmentPaidForPeriod(c, period)) {
+      const paidOccurrences = Math.max(1, countPaidSubMonthlyOccurrencesInPeriod(c, period));
+      paidMinor += c.amountMinor * paidOccurrences;
       paidCount += 1;
       continue;
+    }
+
+    if (isSubMonthlyFrequency(c.frequency)) {
+      const partialPaidOccurrences = countPaidSubMonthlyOccurrencesInPeriod(c, period);
+      if (partialPaidOccurrences > 0) {
+        paidMinor += c.amountMinor * partialPaidOccurrences;
+        paidCount += 1;
+      }
     }
 
     if (!c.isActive || isCommitmentPaidOff(c)) {
@@ -324,16 +337,30 @@ export function summarizeMonthlyPayables(
       continue;
     }
 
-    remainingMinor += c.amountMinor;
-    if (status.isOverdue) {
-      overdueMinor += c.amountMinor;
-      overdueCount += 1;
+    const breakdown = getRemainingCommitmentNetDueBreakdown(c, now);
+    const netRemaining = breakdown.reduce((sum, item) => sum + item.netDueMinor, 0);
+    const creditAppliedThisMonth = breakdown.reduce(
+      (sum, item) => sum + item.creditAppliedMinor,
+      0,
+    );
+    remainingMinor += netRemaining;
+    if (creditAppliedThisMonth > 0) {
+      paidMinor += creditAppliedThisMonth;
     }
-    remainingItems.push({
-      commitment: c,
-      dueDate: resolveDueDateThisMonth(c, now),
-      state: status.state,
-    });
+    if (status.isOverdue) {
+      const firstNetDue = breakdown[0]?.netDueMinor ?? c.amountMinor;
+      if (firstNetDue > 0) {
+        overdueMinor += firstNetDue;
+        overdueCount += 1;
+      }
+    }
+    if (netRemaining > 0) {
+      remainingItems.push({
+        commitment: c,
+        dueDate: resolveDueDateThisMonth(c, now),
+        state: status.state,
+      });
+    }
   }
 
   remainingItems.sort((a, b) => {

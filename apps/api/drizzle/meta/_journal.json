@@ -50,6 +50,13 @@
       "when": 1795795159283,
       "tag": "0006_credit_card_undo_tracking",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796021473175,
+      "tag": "0007_nasty_infant_terrible",
+      "breakpoints": true
     }
   ]
 }

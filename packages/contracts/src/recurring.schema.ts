@@ -34,6 +34,72 @@ export const commitmentFrequencySchema = z.enum([
 ]);
 export type CommitmentFrequency = z.infer<typeof commitmentFrequencySchema>;
 
+/**
+ * Returns true if the commitment frequency occurs more than once per calendar month.
+ */
+export function isSubMonthlyFrequency(frequency: CommitmentFrequency): boolean {
+  return frequency === 'WEEKLY' || frequency === 'BIWEEKLY';
+}
+
+const COMMITMENT_FREQUENCY_LABELS: Record<CommitmentFrequency, string> = {
+  WEEKLY: 'Weekly',
+  BIWEEKLY: 'Every 2 weeks',
+  MONTHLY: 'Monthly',
+  QUARTERLY: 'Quarterly',
+  YEARLY: 'Yearly',
+};
+
+/**
+ * Formats a commitment frequency into a human-readable label.
+ */
+export function formatCommitmentFrequencyLabel(frequency: CommitmentFrequency): string {
+  return COMMITMENT_FREQUENCY_LABELS[frequency];
+}
+
+/**
+ * Formats the rate suffix for a commitment amount (e.g. "/ week" or "est. / wk").
+ */
+export function formatCommitmentRateSuffix(
+  frequency: CommitmentFrequency,
+  isEstimated = false,
+): string {
+  switch (frequency) {
+    case 'WEEKLY':
+      return isEstimated ? 'est. / wk' : '/ week';
+    case 'BIWEEKLY':
+      return isEstimated ? 'est. / 2 wks' : '/ 2 wks';
+    case 'MONTHLY':
+      return isEstimated ? 'est. / mo' : '/ month';
+    case 'QUARTERLY':
+      return isEstimated ? 'est. / qtr' : '/ quarter';
+    case 'YEARLY':
+      return isEstimated ? 'est. / yr' : '/ year';
+  }
+}
+
+/**
+ * Formats the cycle unit label (singular/plural, short/long) for a commitment frequency.
+ */
+export function formatCommitmentCycleUnit(
+  frequency: CommitmentFrequency,
+  count = 1,
+  short = false,
+): string {
+  const isOne = count === 1;
+  switch (frequency) {
+    case 'WEEKLY':
+      return short ? (isOne ? 'wk' : 'wks') : isOne ? 'week' : 'weeks';
+    case 'BIWEEKLY':
+      return short ? (isOne ? '2-wk' : '2-wks') : isOne ? 'payment' : 'payments';
+    case 'MONTHLY':
+      return short ? (isOne ? 'mo' : 'mos') : isOne ? 'month' : 'months';
+    case 'QUARTERLY':
+      return short ? (isOne ? 'qtr' : 'qtrs') : isOne ? 'quarter' : 'quarters';
+    case 'YEARLY':
+      return short ? (isOne ? 'yr' : 'yrs') : isOne ? 'year' : 'years';
+  }
+}
+
 export const commitmentKindSchema = z.enum(['BILL', 'LOAN', 'CREDIT_CARD_INSTALLMENT']);
 export type CommitmentKind = z.infer<typeof commitmentKindSchema>;
 
@@ -152,6 +218,10 @@ export const recurringCommitmentSchema = z.object({
   previousLastPaidPeriod: periodMonthSchema.optional(),
   lastPaidCycles: z.number().int().positive().max(120).optional(),
   lastPaidTransactionId: z.string().min(1).optional(),
+  advanceCreditMinor: z.number().int().nonnegative().default(0),
+  previousAdvanceCreditMinor: z.number().int().nonnegative().optional(),
+  lastAdvanceTransactionId: z.string().min(1).optional(),
+  lastAdvanceAmountMinor: positiveAmountMinorSchema.optional(),
   notes: z.string().trim().max(280).optional(),
 });
 export type RecurringCommitment = z.infer<typeof recurringCommitmentSchema>;
@@ -180,6 +250,26 @@ export function isCommitmentPaidOff(commitment: RecurringCommitment): boolean {
     commitment.totalInstallments > 0 &&
     commitment.paidInstallments >= commitment.totalInstallments
   );
+}
+
+/**
+ * Returns true if the commitment is fully paid for the given YYYY-MM period month.
+ * For sub-monthly commitments (WEEKLY/BIWEEKLY), requires `nextDueDate` to have rolled past `periodMonth`.
+ */
+export function isCommitmentPaidForPeriod(
+  commitment: RecurringCommitment,
+  periodMonth: string,
+): boolean {
+  if (!commitment.lastPaidPeriod || commitment.lastPaidPeriod < periodMonth) {
+    return false;
+  }
+  if (isSubMonthlyFrequency(commitment.frequency)) {
+    const nextDue = commitment.nextDueDate?.trim();
+    if (nextDue && parseCalendarDate(nextDue)) {
+      return nextDue.slice(0, 7) > periodMonth;
+    }
+  }
+  return true;
 }
 
 /**
@@ -505,10 +595,10 @@ export function resolveTargetPeriodForCreditCardAdvance(params: {
   );
 }
 
-export type NextDueDatePreset = 'TODAY' | 'NEXT_WEEK' | 'NEXT_MONTH';
+export type NextDueDatePreset = 'TODAY' | 'NEXT_WEEK' | 'IN_TWO_WEEKS' | 'NEXT_MONTH';
 
 /**
- * Computes a YYYY-MM-DD preset string for Today, +1 Week, or Next Month (clamped to anchorDueDay).
+ * Computes a YYYY-MM-DD preset string for Today, +1 Week, +2 Weeks, or Next Month (clamped to anchorDueDay).
  */
 export function getNextDueDatePreset(
   preset: NextDueDatePreset,
@@ -524,6 +614,11 @@ export function getNextDueDatePreset(
   if (preset === 'NEXT_WEEK') {
     return formatCalendarDateString(
       new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7, 12, 0, 0, 0),
+    );
+  }
+  if (preset === 'IN_TWO_WEEKS') {
+    return formatCalendarDateString(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() + 14, 12, 0, 0, 0),
     );
   }
   const baseDay =
@@ -584,8 +679,8 @@ export function getCommitmentDueStatus(
   const currentDay = now.getDate();
   const isPaidOff = isCommitmentPaidOff(commitment);
   const paidThroughPeriod = commitment.lastPaidPeriod ?? null;
-  const isPaid = Boolean(paidThroughPeriod && paidThroughPeriod >= currentPeriod);
-  const isPaidAhead = Boolean(paidThroughPeriod && paidThroughPeriod > currentPeriod);
+  const isPaid = isCommitmentPaidForPeriod(commitment, currentPeriod);
+  const isPaidAhead = Boolean(isPaid && paidThroughPeriod && paidThroughPeriod > currentPeriod);
 
   if (isPaidOff) {
     return {
@@ -761,6 +856,193 @@ export function resolveCommitmentDueDate(
   return formatCalendarDateString(
     new Date(referenceDate.getFullYear(), referenceDate.getMonth(), day, 12, 0, 0, 0),
   );
+}
+
+/**
+ * Returns all remaining unpaid YYYY-MM-DD due dates for a commitment in `referenceDate`'s month.
+ */
+export function getRemainingCommitmentDueDatesInMonth(
+  commitment: RecurringCommitment,
+  referenceDate = new Date(),
+): string[] {
+  const currentPeriod = formatCalendarDateString(referenceDate).slice(0, 7);
+  if (!commitment.isActive || isCommitmentPaidOff(commitment)) {
+    return [];
+  }
+  const status = getCommitmentDueStatus(commitment, referenceDate);
+  if (status.isPaid || !status.isDueThisMonth) {
+    return [];
+  }
+  const firstDue = resolveCommitmentDueDate(commitment, referenceDate);
+  if (!isSubMonthlyFrequency(commitment.frequency)) {
+    return [firstDue];
+  }
+  const maxOccurrences =
+    typeof commitment.totalInstallments === 'number' && commitment.totalInstallments > 0
+      ? Math.min(6, Math.max(0, commitment.totalInstallments - commitment.paidInstallments))
+      : 6;
+  const dates: string[] = [];
+  let cursor = firstDue;
+  while (cursor.slice(0, 7) <= currentPeriod && dates.length < maxOccurrences) {
+    dates.push(cursor);
+    const next = advanceNextDueDate(cursor, commitment.frequency, commitment.dueDay);
+    if (next === cursor) {
+      break;
+    }
+    cursor = next;
+  }
+  return dates;
+}
+
+/**
+ * Breakdown of gross due, available advance credit, applied advance, and net cash needed for a commitment payment.
+ */
+export interface CommitmentNetPaymentBreakdown {
+  grossMinor: number;
+  availableCreditMinor: number;
+  maxApplicableMinor: number;
+  appliedAdvanceMinor: number;
+  netCashMinor: number;
+}
+
+/**
+ * Computes how much advance credit can be applied and the resulting net cash payment for a commitment.
+ */
+export function computeCommitmentNetPayment(
+  commitment: Pick<RecurringCommitment, 'amountMinor' | 'advanceCreditMinor'>,
+  cycles = 1,
+  requestedAdvanceAppliedMinor?: number,
+): CommitmentNetPaymentBreakdown {
+  const safeCycles = Math.max(1, Math.trunc(cycles));
+  const grossMinor = commitment.amountMinor * safeCycles;
+  const availableCreditMinor = Math.max(0, Math.trunc(commitment.advanceCreditMinor ?? 0));
+  const maxApplicableMinor = Math.min(availableCreditMinor, grossMinor);
+  const appliedAdvanceMinor =
+    requestedAdvanceAppliedMinor === undefined
+      ? maxApplicableMinor
+      : Math.max(0, Math.min(maxApplicableMinor, Math.trunc(requestedAdvanceAppliedMinor)));
+  const netCashMinor = Math.max(0, grossMinor - appliedAdvanceMinor);
+  return {
+    grossMinor,
+    availableCreditMinor,
+    maxApplicableMinor,
+    appliedAdvanceMinor,
+    netCashMinor,
+  };
+}
+
+/**
+ * Per-occurrence gross amount, advance credit applied, and remaining net due for a scheduled date.
+ */
+export interface CommitmentOccurrenceNetDue {
+  dueDate: string;
+  grossMinor: number;
+  creditAppliedMinor: number;
+  netDueMinor: number;
+}
+
+/**
+ * Returns remaining due dates in the reference month with advance credit applied sequentially.
+ */
+export function getRemainingCommitmentNetDueBreakdown(
+  commitment: RecurringCommitment,
+  referenceDate = new Date(),
+): CommitmentOccurrenceNetDue[] {
+  const dates = getRemainingCommitmentDueDatesInMonth(commitment, referenceDate);
+  let remainingCredit = Math.max(0, Math.trunc(commitment.advanceCreditMinor ?? 0));
+  return dates.map((dueDate) => {
+    const creditAppliedMinor = Math.min(remainingCredit, commitment.amountMinor);
+    const netDueMinor = Math.max(0, commitment.amountMinor - creditAppliedMinor);
+    remainingCredit -= creditAppliedMinor;
+    return {
+      dueDate,
+      grossMinor: commitment.amountMinor,
+      creditAppliedMinor,
+      netDueMinor,
+    };
+  });
+}
+
+/**
+ * Counts how many scheduled occurrences a commitment has in the given YYYY-MM period month.
+ */
+export function countCommitmentOccurrencesInPeriod(
+  commitment: RecurringCommitment,
+  periodMonth: string,
+): number {
+  if (!isSubMonthlyFrequency(commitment.frequency)) {
+    return 1;
+  }
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodMonth)) {
+    return commitment.frequency === 'WEEKLY' ? 4 : 2;
+  }
+  const nextDue = commitment.nextDueDate?.trim();
+  if (nextDue && parseCalendarDate(nextDue)) {
+    let cursor = nextDue;
+    let steps = 0;
+    while (cursor.slice(0, 7) >= periodMonth && steps < 400) {
+      const prev = rewindNextDueDate(cursor, commitment.frequency, commitment.dueDay);
+      if (prev === cursor) {
+        break;
+      }
+      cursor = prev;
+      steps += 1;
+    }
+    let count = 0;
+    steps = 0;
+    while (cursor.slice(0, 7) <= periodMonth && steps < 400) {
+      if (cursor.slice(0, 7) === periodMonth) {
+        count += 1;
+      }
+      const next = advanceNextDueDate(cursor, commitment.frequency, commitment.dueDay);
+      if (next === cursor) {
+        break;
+      }
+      cursor = next;
+      steps += 1;
+    }
+    return count > 0 ? count : 1;
+  }
+  return commitment.frequency === 'WEEKLY' ? 4 : 2;
+}
+
+/**
+ * Counts how many sub-monthly occurrences have already been paid within the given YYYY-MM period month.
+ */
+export function countPaidSubMonthlyOccurrencesInPeriod(
+  commitment: RecurringCommitment,
+  periodMonth: string,
+): number {
+  if (!isSubMonthlyFrequency(commitment.frequency)) {
+    return isCommitmentPaidForPeriod(commitment, periodMonth) ? 1 : 0;
+  }
+  if (!commitment.lastPaidPeriod || commitment.lastPaidPeriod < periodMonth) {
+    return 0;
+  }
+  const nextDue = commitment.nextDueDate?.trim();
+  if (nextDue && parseCalendarDate(nextDue)) {
+    let cursor = rewindNextDueDate(nextDue, commitment.frequency, commitment.dueDay);
+    let steps = 0;
+    while (cursor.slice(0, 7) > periodMonth && steps < 400) {
+      const prev = rewindNextDueDate(cursor, commitment.frequency, commitment.dueDay);
+      if (prev === cursor) {
+        break;
+      }
+      cursor = prev;
+      steps += 1;
+    }
+    let count = 0;
+    while (cursor.slice(0, 7) === periodMonth && count < 6) {
+      count += 1;
+      const prev = rewindNextDueDate(cursor, commitment.frequency, commitment.dueDay);
+      if (prev === cursor) {
+        break;
+      }
+      cursor = prev;
+    }
+    return count;
+  }
+  return 1;
 }
 
 const FULL_WEEKDAY_NAMES = [
@@ -1333,7 +1615,17 @@ export function computeDebtOverview(params: {
       if (progress.totalCount > 0) {
         return sum + progress.remainingBalanceMinor;
       }
-      return sum + (l.lastPaidPeriod && l.lastPaidPeriod >= currentPeriod ? 0 : l.amountMinor);
+      if (isCommitmentPaidForPeriod(l, currentPeriod)) {
+        return sum;
+      }
+      if (isSubMonthlyFrequency(l.frequency)) {
+        const remainingCount = Math.max(
+          1,
+          getRemainingCommitmentDueDatesInMonth(l, now).length,
+        );
+        return sum + l.amountMinor * remainingCount;
+      }
+      return sum + l.amountMinor;
     }, 0);
 
   const totalDebtRemainingMinor =
@@ -1361,7 +1653,7 @@ export function computeDebtOverview(params: {
     if (
       !c.isActive ||
       isCommitmentPaidOff(c) ||
-      (c.lastPaidPeriod && c.lastPaidPeriod >= currentPeriod)
+      isCommitmentPaidForPeriod(c, currentPeriod)
     ) {
       continue;
     }
@@ -1369,12 +1661,20 @@ export function computeDebtOverview(params: {
     if (!status.isDueThisMonth) {
       continue;
     }
-    const dueDate = resolveCommitmentDueDate(c, now);
-    if (!params.nextPaydayDate || dueDate <= params.nextPaydayDate) {
-      dueBeforeNextPaydayMinor += c.amountMinor;
+    const breakdown = getRemainingCommitmentNetDueBreakdown(c, now);
+    let countedBeforePayday = false;
+    for (const entry of breakdown) {
+      if (!params.nextPaydayDate || entry.dueDate <= params.nextPaydayDate) {
+        dueBeforeNextPaydayMinor += entry.netDueMinor;
+        if (entry.netDueMinor > 0) {
+          countedBeforePayday = true;
+        }
+      } else {
+        dueLaterThisMonthMinor += entry.netDueMinor;
+      }
+    }
+    if (countedBeforePayday) {
       dueBeforeNextPaydayCount += 1;
-    } else {
-      dueLaterThisMonthMinor += c.amountMinor;
     }
   }
 

@@ -42,8 +42,10 @@ import {
   logPayday,
   payCreditCardBill,
   payRecurringCommitment,
+  recordCommitmentAdvance,
   resetLocalStore,
   setAccountBalance,
+  undoCommitmentAdvance,
   unpayCreditCardBill,
   unpayRecurringCommitment,
   updateMonthlyBudget,
@@ -455,7 +457,42 @@ export function usePayRecurringCommitment() {
       actualAmountMinor?: number;
       cyclesCount?: number;
       isAdvancePayment?: boolean;
+      advanceAppliedMinor?: number;
     }) => payRecurringCommitment(params),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: TRANSACTION_KEYS.all });
+    },
+  });
+}
+
+/**
+ * Records a cash advance payment on a recurring commitment and refreshes transaction queries.
+ */
+export function useRecordCommitmentAdvance() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: {
+      commitmentId: string;
+      amountMinor: number;
+      accountId?: string;
+      occurredAt?: string;
+      note?: string;
+    }) => recordCommitmentAdvance(params),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: TRANSACTION_KEYS.all });
+    },
+  });
+}
+
+/**
+ * Undoes the most recent cash advance on a recurring commitment and refreshes transaction queries.
+ */
+export function useUndoCommitmentAdvance() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (commitmentId: string) => undoCommitmentAdvance(commitmentId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: TRANSACTION_KEYS.all });
     },

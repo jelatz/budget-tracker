@@ -6,9 +6,11 @@ import {
 } from './money';
 import {
   calendarDateStringSchema,
+  countCommitmentOccurrencesInPeriod,
   formatCalendarDateString,
   getNthWeekdayOfMonth,
   isCommitmentPaidOff,
+  isSubMonthlyFrequency,
   isTransactionInMonth,
   parseCalendarDate,
   periodMonthSchema,
@@ -436,6 +438,22 @@ function isCommitmentRelevantForPeriod(
   commitment: RecurringCommitment,
   periodMonth: string,
 ): boolean {
+  if (isSubMonthlyFrequency(commitment.frequency)) {
+    if (
+      commitment.nextDueDate &&
+      commitment.nextDueDate.slice(0, 7) > periodMonth &&
+      commitment.lastPaidPeriod !== periodMonth
+    ) {
+      return false;
+    }
+    if (commitment.lastPaidPeriod && commitment.lastPaidPeriod >= periodMonth) {
+      return true;
+    }
+    if (!commitment.isActive || isCommitmentPaidOff(commitment)) {
+      return false;
+    }
+    return true;
+  }
   if (commitment.lastPaidPeriod && commitment.lastPaidPeriod >= periodMonth) {
     return true;
   }
@@ -548,7 +566,9 @@ export function computeMonthlySalaryPlan(params: {
     if (!isCommitmentRelevantForPeriod(commitment, params.periodMonth)) {
       continue;
     }
-    totalScheduledBillsMinor += commitment.amountMinor;
+    totalScheduledBillsMinor +=
+      commitment.amountMinor *
+      countCommitmentOccurrencesInPeriod(commitment, params.periodMonth);
   }
 
   const actualNetCashflowMinor = totalReceivedIncomeMinor - actualSpentMinor;

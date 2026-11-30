@@ -269,6 +269,41 @@ export async function loadUserSyncStateInTx(
       ...(rc.lastPaidTransactionId
         ? { lastPaidTransactionId: rc.lastPaidTransactionId }
         : {}),
+      advanceCreditMinor:
+        rc.advanceCreditMinor !== null
+          ? cipher.decrypt(rc.advanceCreditMinor, {
+              userId,
+              table: 'recurring_commitments',
+              rowId: rc.id,
+              column: 'advance_credit_minor',
+            })
+          : 0,
+      ...(rc.previousAdvanceCreditMinor !== null
+        ? {
+            previousAdvanceCreditMinor: cipher.decrypt(
+              rc.previousAdvanceCreditMinor,
+              {
+                userId,
+                table: 'recurring_commitments',
+                rowId: rc.id,
+                column: 'previous_advance_credit_minor',
+              },
+            ),
+          }
+        : {}),
+      ...(rc.lastAdvanceTransactionId
+        ? { lastAdvanceTransactionId: rc.lastAdvanceTransactionId }
+        : {}),
+      ...(rc.lastAdvanceAmountMinor !== null
+        ? {
+            lastAdvanceAmountMinor: cipher.decrypt(rc.lastAdvanceAmountMinor, {
+              userId,
+              table: 'recurring_commitments',
+              rowId: rc.id,
+              column: 'last_advance_amount_minor',
+            }),
+          }
+        : {}),
       ...(rc.notes ? { notes: rc.notes } : {}),
     })),
     incomeSources: incomeSourceRows.map((src) => ({
@@ -478,6 +513,34 @@ export async function saveUserSyncStateInTx(
         previousLastPaidPeriod: rc.previousLastPaidPeriod ?? null,
         lastPaidCycles: rc.lastPaidCycles ?? null,
         lastPaidTransactionId: rc.lastPaidTransactionId ?? null,
+        advanceCreditMinor:
+          rc.advanceCreditMinor > 0
+            ? cipher.encrypt(rc.advanceCreditMinor, {
+                userId,
+                table: 'recurring_commitments',
+                rowId: rc.id,
+                column: 'advance_credit_minor',
+              })
+            : null,
+        previousAdvanceCreditMinor:
+          typeof rc.previousAdvanceCreditMinor === 'number'
+            ? cipher.encrypt(rc.previousAdvanceCreditMinor, {
+                userId,
+                table: 'recurring_commitments',
+                rowId: rc.id,
+                column: 'previous_advance_credit_minor',
+              })
+            : null,
+        lastAdvanceTransactionId: rc.lastAdvanceTransactionId ?? null,
+        lastAdvanceAmountMinor:
+          typeof rc.lastAdvanceAmountMinor === 'number'
+            ? cipher.encrypt(rc.lastAdvanceAmountMinor, {
+                userId,
+                table: 'recurring_commitments',
+                rowId: rc.id,
+                column: 'last_advance_amount_minor',
+              })
+            : null,
         notes: rc.notes ?? null,
         sortOrder: index,
       })),

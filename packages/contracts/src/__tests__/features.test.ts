@@ -55,6 +55,7 @@ describe('Recurring Commitments, Debts & Safe-to-Spend', () => {
       isAutoPaid: false,
       isActive: true,
       paidInstallments: 0,
+      advanceCreditMinor: 0,
     },
     {
       id: 'rc-electric',
@@ -69,6 +70,7 @@ describe('Recurring Commitments, Debts & Safe-to-Spend', () => {
       isAutoPaid: false,
       isActive: true,
       paidInstallments: 0,
+      advanceCreditMinor: 0,
     },
     {
       id: 'rc-netflix',
@@ -83,6 +85,7 @@ describe('Recurring Commitments, Debts & Safe-to-Spend', () => {
       isAutoPaid: true,
       isActive: true,
       paidInstallments: 0,
+      advanceCreditMinor: 0,
       lastPaidPeriod: '2026-11',
     },
   ];

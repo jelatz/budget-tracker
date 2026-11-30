@@ -244,6 +244,28 @@ function createTestHarness(options?: {
           isActive: true,
           totalInstallments: 6,
           paidInstallments: 1,
+          advanceCreditMinor: 0,
+        },
+      },
+      {
+        opId: 'op-seed-helper-biweekly',
+        clientTimestamp: '2026-11-27T12:00:03.000Z',
+        type: 'commitment.upsert',
+        commitment: {
+          id: 'commitment-helper',
+          name: 'Helper',
+          kind: 'BILL',
+          amountMinor: 200000,
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          categoryId: 'cat-dues',
+          frequency: 'BIWEEKLY',
+          dueDay: 12,
+          nextDueDate: '2026-12-12',
+          isAutoPaid: false,
+          isActive: true,
+          paidInstallments: 0,
+          advanceCreditMinor: 0,
         },
       },
     ]);
@@ -593,6 +615,7 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
       'delete_transaction',
       'pay_obligation',
       'unpay_obligation',
+      'record_obligation_advance',
       'pay_credit_card',
       'unpay_credit_card',
     ]);
@@ -605,10 +628,22 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
       params: { name: 'get_budget_context', arguments: {} },
     });
     const ctxJson = (await ctxRes.json()) as {
-      result: { structuredContent: { accounts: Array<{ name: string }> } };
+      result: {
+        structuredContent: {
+          accounts: Array<{ name: string }>;
+          obligations: Array<{ name: string; frequency: string; nextDueDate: string | null }>;
+        };
+      };
     };
     expect(ctxJson.result.structuredContent.accounts.map((a) => a.name)).toContain(
       'Maribank CC',
+    );
+    expect(ctxJson.result.structuredContent.obligations).toContainEqual(
+      expect.objectContaining({
+        name: 'Helper',
+        frequency: 'BIWEEKLY',
+        nextDueDate: '2026-12-12',
+      }),
     );
 
     const logArgs = {
@@ -776,6 +811,238 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
     };
     expect(undoAdvJson.result.structuredContent.obligation.paidInstallments).toBe(1);
     expect(undoAdvJson.result.structuredContent.obligation.lastPaidPeriod).toBeNull();
+
+    // 9b2. Biweekly obligation can be paid twice in December without advance: true
+    const biweeklyPay1Res = await callMcp({
+      jsonrpc: '2.0',
+      id: 921,
+      method: 'tools/call',
+      params: {
+        name: 'pay_obligation',
+        arguments: { obligation: 'Helper', paidAt: '2026-12-12' },
+      },
+    });
+    const biweeklyPay1Json = (await biweeklyPay1Res.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          obligation: {
+            frequency: string;
+            nextDueDate: string | null;
+            lastPaidPeriod: string | null;
+          };
+        };
+      };
+    };
+    expect(biweeklyPay1Json.result.isError).toBeUndefined();
+    expect(biweeklyPay1Json.result.structuredContent.obligation.frequency).toBe('BIWEEKLY');
+    expect(biweeklyPay1Json.result.structuredContent.obligation.nextDueDate).toBe(
+      '2026-12-26',
+    );
+    expect(biweeklyPay1Json.result.structuredContent.obligation.lastPaidPeriod).toBe(
+      '2026-12',
+    );
+
+    const biweeklyPay2Res = await callMcp({
+      jsonrpc: '2.0',
+      id: 922,
+      method: 'tools/call',
+      params: {
+        name: 'pay_obligation',
+        arguments: { obligation: 'Helper', paidAt: '2026-12-26' },
+      },
+    });
+    const biweeklyPay2Json = (await biweeklyPay2Res.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          obligation: {
+            frequency: string;
+            nextDueDate: string | null;
+            lastPaidPeriod: string | null;
+          };
+        };
+      };
+    };
+    expect(biweeklyPay2Json.result.isError).toBeUndefined();
+    expect(biweeklyPay2Json.result.structuredContent.obligation.nextDueDate).toBe(
+      '2027-01-09',
+    );
+    expect(biweeklyPay2Json.result.structuredContent.obligation.lastPaidPeriod).toBe(
+      '2026-12',
+    );
+
+    // 9b3. Cash advance (bale) tracking on Helper via MCP tools
+    const baleRec = usersById.get('user-mcp-1')!;
+    baleRec.state = applySyncMutations(baleRec.state, [
+      {
+        opId: 'op-mcp-reset-helper-bale',
+        clientTimestamp: '2026-12-01T12:00:00.000Z',
+        type: 'commitment.upsert',
+        commitment: {
+          id: 'commitment-helper',
+          name: 'Helper',
+          kind: 'BILL',
+          amountMinor: 200000,
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          categoryId: 'cat-dues',
+          frequency: 'BIWEEKLY',
+          dueDay: 12,
+          nextDueDate: '2026-12-12',
+          isAutoPaid: false,
+          isActive: true,
+          paidInstallments: 0,
+          advanceCreditMinor: 0,
+        },
+      },
+      {
+        opId: 'op-mcp-seed-bank-bale',
+        clientTimestamp: '2026-12-01T12:00:01.000Z',
+        type: 'account.setBalance',
+        accountId: 'account-bank',
+        balanceMinor: 1_000_000,
+      },
+    ]);
+
+    const adv500Res = await callMcp({
+      jsonrpc: '2.0',
+      id: 923,
+      method: 'tools/call',
+      params: {
+        name: 'record_obligation_advance',
+        arguments: {
+          obligation: 'Helper',
+          amount: 500,
+          occurredAt: '2026-12-05',
+        },
+      },
+    });
+    const adv500Json = (await adv500Res.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          obligation: {
+            advanceCreditMinor: number;
+          };
+        };
+      };
+    };
+    expect(adv500Json.result.isError).toBeUndefined();
+    expect(adv500Json.result.structuredContent.obligation.advanceCreditMinor).toBe(50000);
+
+    const ctxBaleRes = await callMcp({
+      jsonrpc: '2.0',
+      id: 924,
+      method: 'tools/call',
+      params: { name: 'get_budget_context', arguments: {} },
+    });
+    const ctxBaleJson = (await ctxBaleRes.json()) as {
+      result: {
+        structuredContent: {
+          obligations: Array<{
+            name: string;
+            advanceCreditMinor: number;
+            nextPaymentNetDueMinor: number;
+          }>;
+        };
+      };
+    };
+    expect(ctxBaleJson.result.structuredContent.obligations).toContainEqual(
+      expect.objectContaining({
+        name: 'Helper',
+        advanceCreditMinor: 50000,
+        nextPaymentNetDueMinor: 150000,
+      }),
+    );
+
+    const payBale1Res = await callMcp({
+      jsonrpc: '2.0',
+      id: 925,
+      method: 'tools/call',
+      params: {
+        name: 'pay_obligation',
+        arguments: { obligation: 'Helper', paidAt: '2026-12-12' },
+      },
+    });
+    const payBale1Json = (await payBale1Res.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          obligation: {
+            advanceCreditMinor: number;
+            nextDueDate: string | null;
+          };
+          transaction: {
+            amountMinor: number;
+          } | null;
+        };
+      };
+    };
+    expect(payBale1Json.result.isError).toBeUndefined();
+    expect(payBale1Json.result.structuredContent.transaction?.amountMinor).toBe(150000);
+    expect(payBale1Json.result.structuredContent.obligation.advanceCreditMinor).toBe(0);
+    expect(payBale1Json.result.structuredContent.obligation.nextDueDate).toBe(
+      '2026-12-26',
+    );
+
+    const adv2500Res = await callMcp({
+      jsonrpc: '2.0',
+      id: 926,
+      method: 'tools/call',
+      params: {
+        name: 'record_obligation_advance',
+        arguments: {
+          obligation: 'Helper',
+          amount: 2500,
+          occurredAt: '2026-12-15',
+        },
+      },
+    });
+    const adv2500Json = (await adv2500Res.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          obligation: {
+            advanceCreditMinor: number;
+          };
+        };
+      };
+    };
+    expect(adv2500Json.result.isError).toBeUndefined();
+    expect(adv2500Json.result.structuredContent.obligation.advanceCreditMinor).toBe(
+      250000,
+    );
+
+    const payBale2Res = await callMcp({
+      jsonrpc: '2.0',
+      id: 927,
+      method: 'tools/call',
+      params: {
+        name: 'pay_obligation',
+        arguments: { obligation: 'Helper', paidAt: '2026-12-26' },
+      },
+    });
+    const payBale2Json = (await payBale2Res.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          obligation: {
+            advanceCreditMinor: number;
+            nextDueDate: string | null;
+          };
+          transaction: {
+            amountMinor: number;
+          } | null;
+        };
+      };
+    };
+    expect(payBale2Json.result.isError).toBeUndefined();
+    expect(payBale2Json.result.structuredContent.transaction).toBeNull();
+    expect(payBale2Json.result.structuredContent.obligation.advanceCreditMinor).toBe(50000);
+    expect(payBale2Json.result.structuredContent.obligation.nextDueDate).toBe(
+      '2027-01-09',
+    );
 
     // 9c. pay_credit_card missing required fields prompts user, then advance-paying updates paidThroughPeriod
     const missingCardRes = await callMcp({

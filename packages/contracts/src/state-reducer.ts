@@ -1,13 +1,16 @@
-import { MAX_SAFE_MONEY_MINOR } from './money';
+import { formatMinorUnits, MAX_SAFE_MONEY_MINOR } from './money';
 import { incomeSourceSchema } from './income-plan.schema';
 import {
   advanceNextDueDateByCycles,
   computeCreditCardBillSummary,
   computeInstallmentProgress,
   formatPeriodMonthShort,
+  isCommitmentPaidForPeriod,
   isCommitmentPaidOff,
+  isSubMonthlyFrequency,
   normalizeCommitmentKind,
   recurringCommitmentSchema,
+  resolveCommitmentDueDate,
   resolveEffectiveCommitmentCycles,
   resolveTargetPeriodForCommitmentPay,
   resolveTargetPeriodForCreditCardAdvance,
@@ -217,11 +220,23 @@ function deleteTransactionFromState(
           : c,
       )
     : state.categories;
+  const nextCommitments = state.recurringCommitments.map((rc) => {
+    if (rc.lastAdvanceTransactionId !== transactionId) {
+      return rc;
+    }
+    return recurringCommitmentSchema.parse({
+      ...rc,
+      advanceCreditMinor: Math.max(0, (rc.advanceCreditMinor ?? 0) - tx.amountMinor),
+      lastAdvanceTransactionId: undefined,
+      lastAdvanceAmountMinor: undefined,
+    });
+  });
 
   return {
     ...state,
     accounts: nextAccounts,
     categories: nextCategories,
+    recurringCommitments: nextCommitments,
     transactions: state.transactions.filter((t) => t.id !== transactionId),
   };
 }
@@ -230,7 +245,11 @@ function revertCommitmentOnUnpay(
   state: SyncDataState,
   commitment: RecurringCommitment,
 ): SyncDataState {
-  if (!commitment.lastPaidPeriod && !commitment.lastPaidTransactionId) {
+  if (
+    !commitment.lastPaidPeriod &&
+    !commitment.lastPaidTransactionId &&
+    commitment.previousAdvanceCreditMinor === undefined
+  ) {
     return state;
   }
 
@@ -258,8 +277,9 @@ function revertCommitmentOnUnpay(
     restoredNextDueDate = commitment.previousNextDueDate;
   } else if (
     commitment.nextDueDate &&
-    commitment.lastPaidPeriod &&
-    commitment.nextDueDate.slice(0, 7) > commitment.lastPaidPeriod
+    (isSubMonthlyFrequency(commitment.frequency) ||
+      (commitment.lastPaidPeriod &&
+        commitment.nextDueDate.slice(0, 7) > commitment.lastPaidPeriod))
   ) {
     restoredNextDueDate = rewindNextDueDateByCycles(
       commitment.nextDueDate,
@@ -276,6 +296,11 @@ function revertCommitmentOnUnpay(
     previousLastPaidPeriod: undefined,
     lastPaidCycles: undefined,
     lastPaidTransactionId: undefined,
+    advanceCreditMinor:
+      commitment.previousAdvanceCreditMinor !== undefined
+        ? commitment.previousAdvanceCreditMinor
+        : (commitment.advanceCreditMinor ?? 0),
+    previousAdvanceCreditMinor: undefined,
     paidInstallments: nextPaidInstallments,
     isActive: hasTerms ? true : commitment.isActive,
     nextDueDate: restoredNextDueDate,
@@ -318,9 +343,11 @@ function mergeById<T extends { id: string }>(
 function advanceCommitmentOnPay(
   commitment: RecurringCommitment,
   periodMonth: string,
-  txId: string,
+  txId: string | undefined,
   accountType?: Account['accountType'],
   cyclesCount = 1,
+  referenceDate?: Date,
+  advanceAppliedMinor = 0,
 ): RecurringCommitment {
   const resolvedKind = normalizeCommitmentKind(commitment.kind, accountType);
   const hasTerms =
@@ -351,11 +378,16 @@ function advanceCommitmentOnPay(
     effectiveCycles,
   );
 
-  const hasNextDueDate = Boolean(commitment.nextDueDate);
+  const baseNextDueDate =
+    commitment.nextDueDate ??
+    (isSubMonthlyFrequency(commitment.frequency)
+      ? resolveCommitmentDueDate(commitment, referenceDate ?? new Date())
+      : undefined);
+  const hasNextDueDate = Boolean(baseNextDueDate);
   const nextDueDate =
-    hasNextDueDate && !reachedPayoff && commitment.nextDueDate
+    hasNextDueDate && !reachedPayoff && baseNextDueDate
       ? advanceNextDueDateByCycles(
-          commitment.nextDueDate,
+          baseNextDueDate,
           commitment.frequency,
           effectiveCycles,
           commitment.dueDay,
@@ -369,11 +401,16 @@ function advanceCommitmentOnPay(
     lastPaidPeriod: targetPeriodMonth,
     lastPaidCycles: effectiveCycles,
     lastPaidTransactionId: txId,
+    previousAdvanceCreditMinor: commitment.advanceCreditMinor ?? 0,
+    advanceCreditMinor: Math.max(
+      0,
+      (commitment.advanceCreditMinor ?? 0) - Math.max(0, advanceAppliedMinor),
+    ),
     paidInstallments: nextPaidInstallments,
     isActive: reachedPayoff ? false : commitment.isActive,
     ...(hasNextDueDate
       ? {
-          previousNextDueDate: reachedPayoff ? undefined : commitment.nextDueDate,
+          previousNextDueDate: reachedPayoff ? undefined : baseNextDueDate,
           nextDueDate,
         }
       : {}),
@@ -852,11 +889,7 @@ export function applySyncMutation(
       const isAdvance =
         mutation.isAdvancePayment === true || requestedCycles > 1;
 
-      if (
-        !isAdvance &&
-        commitment.lastPaidPeriod &&
-        commitment.lastPaidPeriod >= periodMonth
-      ) {
+      if (!isAdvance && isCommitmentPaidForPeriod(commitment, periodMonth)) {
         return state;
       }
 
@@ -882,9 +915,13 @@ export function applySyncMutation(
         commitment.kind,
         targetAccount.accountType,
       );
-      const paidAmountMinor =
-        mutation.actualAmountMinor ??
-        clampMinor(commitment.amountMinor * effectiveCycles);
+      const grossMinor = clampMinor(commitment.amountMinor * effectiveCycles);
+      const appliedAdvanceMinor = Math.min(
+        commitment.advanceCreditMinor ?? 0,
+        Math.max(0, Math.trunc(mutation.advanceAppliedMinor ?? 0)),
+      );
+      const cashPaidMinor =
+        mutation.actualAmountMinor ?? Math.max(0, grossMinor - appliedAdvanceMinor);
 
       const targetPeriod = resolveTargetPeriodForCommitmentPay(
         commitment,
@@ -892,39 +929,56 @@ export function applySyncMutation(
         effectiveCycles,
       );
 
-      const paidIso = validDate.toISOString();
-      const rawNote = isAdvance
-        ? `Advance payment (${effectiveCycles} ${
-            effectiveCycles === 1 ? 'cycle' : 'cycles'
-          } · thru ${formatPeriodMonthShort(targetPeriod)})`
-        : (commitment.notes ??
-          (resolvedKind === 'LOAN'
-            ? 'Loan payment'
-            : resolvedKind === 'CREDIT_CARD_INSTALLMENT'
-              ? 'Credit card installment'
-              : 'Monthly bill payment'));
+      let stateAfterTx = state;
+      let createdTxId: string | undefined;
 
-      const tx = transactionSchema.parse({
-        id: mutation.transactionId,
-        type: 'EXPENSE',
-        amountMinor: paidAmountMinor,
-        currency,
-        accountId: targetAccountId,
-        categoryId: commitment.categoryId,
-        commitmentId: commitment.id,
-        merchant: truncateText(commitment.name, 80) || 'Scheduled Payment',
-        note: truncateText(rawNote, 280),
-        occurredAt: paidIso,
-        createdAt: paidIso,
-      });
+      if (cashPaidMinor > 0) {
+        const paidIso = validDate.toISOString();
+        const baseNote = isAdvance
+          ? `Advance payment (${effectiveCycles} ${
+              effectiveCycles === 1 ? 'cycle' : 'cycles'
+            } · thru ${formatPeriodMonthShort(targetPeriod)})`
+          : (commitment.notes ??
+            (resolvedKind === 'LOAN'
+              ? 'Loan payment'
+              : resolvedKind === 'CREDIT_CARD_INSTALLMENT'
+                ? 'Credit card installment'
+                : commitment.frequency === 'WEEKLY'
+                  ? 'Weekly bill payment'
+                  : commitment.frequency === 'BIWEEKLY'
+                    ? 'Biweekly bill payment'
+                    : 'Monthly bill payment'));
+        const rawNote =
+          !isAdvance && !commitment.notes && appliedAdvanceMinor > 0
+            ? `${baseNote} · ${formatMinorUnits(appliedAdvanceMinor, currency)} advance deducted`
+            : baseNote;
 
-      const stateAfterTx = addTransactionToState(state, tx);
+        const tx = transactionSchema.parse({
+          id: mutation.transactionId,
+          type: 'EXPENSE',
+          amountMinor: cashPaidMinor,
+          currency,
+          accountId: targetAccountId,
+          categoryId: commitment.categoryId,
+          commitmentId: commitment.id,
+          merchant: truncateText(commitment.name, 80) || 'Scheduled Payment',
+          note: truncateText(rawNote, 280),
+          occurredAt: paidIso,
+          createdAt: paidIso,
+        });
+
+        stateAfterTx = addTransactionToState(state, tx);
+        createdTxId = tx.id;
+      }
+
       const updatedCommitment = advanceCommitmentOnPay(
         commitment,
         periodMonth,
-        tx.id,
+        createdTxId,
         targetAccount.accountType,
         effectiveCycles,
+        validDate,
+        appliedAdvanceMinor,
       );
 
       return {
@@ -943,6 +997,90 @@ export function applySyncMutation(
         return state;
       }
       return revertCommitmentOnUnpay(state, commitment);
+    }
+
+    case 'commitment.advance': {
+      const commitment = state.recurringCommitments.find(
+        (rc) => rc.id === mutation.commitmentId,
+      );
+      if (!commitment || isCommitmentPaidOff(commitment)) {
+        return state;
+      }
+      if (state.transactions.some((tx) => tx.id === mutation.transactionId)) {
+        return state;
+      }
+      const targetAccountId = mutation.accountId ?? commitment.accountId;
+      const targetAccount = state.accounts.find((a) => a.id === targetAccountId);
+      if (!targetAccount || targetAccount.currency !== commitment.currency) {
+        return state;
+      }
+
+      const rawNote = mutation.note
+        ? `Cash advance · ${mutation.note}`
+        : 'Cash advance';
+
+      const tx = transactionSchema.parse({
+        id: mutation.transactionId,
+        type: 'EXPENSE',
+        amountMinor: mutation.amountMinor,
+        currency: targetAccount.currency,
+        accountId: targetAccountId,
+        categoryId: commitment.categoryId,
+        commitmentId: commitment.id,
+        merchant: truncateText(commitment.name, 80) || 'Scheduled Payment',
+        note: truncateText(rawNote, 280),
+        occurredAt: mutation.occurredAt,
+        createdAt: mutation.occurredAt,
+      });
+
+      const stateAfterTx = addTransactionToState(state, tx);
+      const updatedCommitment = recurringCommitmentSchema.parse({
+        ...commitment,
+        advanceCreditMinor: clampMinor(
+          (commitment.advanceCreditMinor ?? 0) + mutation.amountMinor,
+        ),
+        lastAdvanceTransactionId: tx.id,
+        lastAdvanceAmountMinor: mutation.amountMinor,
+      });
+
+      return {
+        ...stateAfterTx,
+        recurringCommitments: stateAfterTx.recurringCommitments.map((rc) =>
+          rc.id === commitment.id ? updatedCommitment : rc,
+        ),
+      };
+    }
+
+    case 'commitment.undoAdvance': {
+      const commitment = state.recurringCommitments.find(
+        (rc) => rc.id === mutation.commitmentId,
+      );
+      if (!commitment || !commitment.lastAdvanceTransactionId) {
+        return state;
+      }
+      const advanceTxId = commitment.lastAdvanceTransactionId;
+      const fallbackAmt = commitment.lastAdvanceAmountMinor ?? 0;
+      const hadTx = state.transactions.some((t) => t.id === advanceTxId);
+      const stateAfterDelete = deleteTransactionFromState(state, advanceTxId);
+      if (!hadTx) {
+        return {
+          ...stateAfterDelete,
+          recurringCommitments: stateAfterDelete.recurringCommitments.map((rc) =>
+            rc.id === commitment.id
+              ? recurringCommitmentSchema.parse({
+                  ...rc,
+                  advanceCreditMinor: Math.max(
+                    0,
+                    (rc.advanceCreditMinor ?? 0) - fallbackAmt,
+                  ),
+                  lastAdvanceTransactionId: undefined,
+                  lastAdvanceAmountMinor: undefined,
+                })
+              : rc,
+          ),
+        };
+      }
+      return stateAfterDelete;
     }
 
     case 'creditCard.payBill': {

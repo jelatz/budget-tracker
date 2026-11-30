@@ -5,6 +5,7 @@ import {
   formatCalendarDateShort,
   formatMinorUnits,
   getCommitmentDueStatus,
+  getRemainingCommitmentNetDueBreakdown,
   resolveCommitmentDueDate,
   type CreditCardBillSummary,
   type RecurringCommitment,
@@ -48,8 +49,10 @@ export function RemainingPayablesCard({
     if (status.isPaid || status.isPaidOff || !status.isDueThisMonth) {
       return false;
     }
-    const dueDate = resolveCommitmentDueDate(c);
-    return !nextPaydayDate || dueDate <= nextPaydayDate;
+    const netBeforePayday = getRemainingCommitmentNetDueBreakdown(c)
+      .filter((e) => !nextPaydayDate || e.dueDate <= nextPaydayDate)
+      .reduce((sum, e) => sum + e.netDueMinor, 0);
+    return netBeforePayday > 0;
   });
 
   const urgentCards = dueCards.filter(
@@ -198,6 +201,29 @@ export function RemainingPayablesCard({
           {urgentObligations.slice(0, 4).map((item) => {
             const dueDate = resolveCommitmentDueDate(item);
             const dueStatus = getCommitmentDueStatus(item);
+            const dueBeforeEntries = getRemainingCommitmentNetDueBreakdown(
+              item,
+            ).filter((e) => !nextPaydayDate || e.dueDate <= nextPaydayDate);
+            const netBeforeMinor = dueBeforeEntries.reduce(
+              (s, e) => s + e.netDueMinor,
+              0,
+            );
+            const creditBeforeMinor = dueBeforeEntries.reduce(
+              (s, e) => s + e.creditAppliedMinor,
+              0,
+            );
+            const dueSummaryText = `${formatMinorUnits(
+              netBeforeMinor,
+              item.currency,
+            )}${dueBeforeEntries.length > 1 ? ` (${dueBeforeEntries.length} due)` : ''}${
+              creditBeforeMinor > 0
+                ? ` · ${formatMinorUnits(creditBeforeMinor, item.currency)} adv.`
+                : ''
+            } · ${
+              dueStatus.isOverdue
+                ? `Overdue (${formatCalendarDateShort(dueDate)})`
+                : `Due ${formatCalendarDateShort(dueDate)}`
+            }`;
             return (
               <View
                 key={item.id}
@@ -219,10 +245,7 @@ export function RemainingPayablesCard({
                         : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
                     }`}
                   >
-                    {formatMinorUnits(item.amountMinor, item.currency)} ·{' '}
-                    {dueStatus.isOverdue
-                      ? `Overdue (${formatCalendarDateShort(dueDate)})`
-                      : `Due ${formatCalendarDateShort(dueDate)}`}
+                    {dueSummaryText}
                   </ThemedText>
                 </View>
 

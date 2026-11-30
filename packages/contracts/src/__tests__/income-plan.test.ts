@@ -161,6 +161,7 @@ describe('Income Sources & Monthly Salary Plan', () => {
         isAutoPaid: false,
         isActive: true,
         paidInstallments: 0,
+        advanceCreditMinor: 0,
       },
       {
         id: 'bill-net',
@@ -175,6 +176,7 @@ describe('Income Sources & Monthly Salary Plan', () => {
         isAutoPaid: false,
         isActive: true,
         paidInstallments: 0,
+        advanceCreditMinor: 0,
       },
     ];
 

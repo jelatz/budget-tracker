@@ -12,12 +12,20 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+  advanceNextDueDateByCycles,
   DEFAULT_CURRENCY,
+  formatCalendarDateShort,
+  formatCalendarDateString,
+  formatMinorUnits,
+  getNextDueDatePreset,
+  isSubMonthlyFrequency,
   minorUnitsToDecimalInput,
   normalizeDecimalInput,
+  parseCalendarDate,
   parseDecimalToMinorUnits,
   type Account,
   type Category,
+  type CommitmentFrequency,
   type CommitmentKind,
   type RecurringCommitment,
 } from '@repo/contracts';
@@ -58,6 +66,45 @@ const KIND_TABS: readonly { key: CommitmentKind; label: string; hint: string }[]
   },
 ];
 
+const FREQUENCY_OPTIONS: readonly { key: CommitmentFrequency; label: string }[] = [
+  { key: 'MONTHLY', label: 'Monthly' },
+  { key: 'BIWEEKLY', label: 'Every 2 wks' },
+  { key: 'WEEKLY', label: 'Weekly' },
+  { key: 'QUARTERLY', label: 'Quarterly' },
+  { key: 'YEARLY', label: 'Yearly' },
+];
+
+const NEXT_DUE_PRESETS: readonly {
+  key: 'TODAY' | 'NEXT_WEEK' | 'IN_TWO_WEEKS' | 'NEXT_MONTH';
+  label: string;
+}[] = [
+  { key: 'TODAY', label: 'Today' },
+  { key: 'NEXT_WEEK', label: '+1 Wk' },
+  { key: 'IN_TWO_WEEKS', label: '+2 Wks' },
+  { key: 'NEXT_MONTH', label: '+1 Mo' },
+];
+
+/**
+ * Returns the localized Amount field label for the selected obligation kind and billing frequency.
+ */
+function getAmountFieldLabel(
+  kind: CommitmentKind,
+  frequency: CommitmentFrequency,
+): string {
+  switch (frequency) {
+    case 'BIWEEKLY':
+      return kind === 'BILL' ? 'Estimated / 2 Wks (PHP)' : 'Amount / 2 Wks (PHP)';
+    case 'WEEKLY':
+      return kind === 'BILL' ? 'Estimated / Wk (PHP)' : 'Amount / Week (PHP)';
+    case 'QUARTERLY':
+      return kind === 'BILL' ? 'Estimated / Qtr (PHP)' : 'Amount / Quarter (PHP)';
+    case 'YEARLY':
+      return kind === 'BILL' ? 'Estimated / Yr (PHP)' : 'Amount / Year (PHP)';
+    case 'MONTHLY':
+      return kind === 'BILL' ? 'Estimated Monthly (PHP)' : 'Monthly Payment (PHP)';
+  }
+}
+
 export function ObligationFormModal({
   visible,
   editingCommitment,
@@ -80,11 +127,17 @@ export function ObligationFormModal({
   const expenseCategories = categories.filter((c) => c.type === 'EXPENSE');
 
   const [kind, setKind] = useState<CommitmentKind>(initialKind);
+  const [frequency, setFrequency] = useState<CommitmentFrequency>(
+    editingCommitment?.frequency ?? 'MONTHLY',
+  );
   const [name, setName] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [accountId, setAccountId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [dueDayInput, setDueDayInput] = useState('15');
+  const [nextDueDateInput, setNextDueDateInput] = useState(
+    editingCommitment?.nextDueDate ?? '',
+  );
   const [totalTermsInput, setTotalTermsInput] = useState('12');
   const [paidTermsInput, setPaidTermsInput] = useState('0');
   const [isAutoPaid, setIsAutoPaid] = useState(false);
@@ -99,11 +152,13 @@ export function ObligationFormModal({
     if (editingCommitment) {
       const k = editingCommitment.kind;
       setKind(k);
+      setFrequency(editingCommitment.frequency ?? 'MONTHLY');
       setName(editingCommitment.name);
       setAmountInput(minorUnitsToDecimalInput(editingCommitment.amountMinor));
       setAccountId(editingCommitment.accountId);
       setCategoryId(editingCommitment.categoryId);
       setDueDayInput(String(editingCommitment.dueDay));
+      setNextDueDateInput(editingCommitment.nextDueDate ?? '');
       setTotalTermsInput(
         editingCommitment.totalInstallments !== undefined
           ? String(editingCommitment.totalInstallments)
@@ -118,6 +173,7 @@ export function ObligationFormModal({
           ? 'BILL'
           : initialKind;
       setKind(nextKind);
+      setFrequency('MONTHLY');
       setName('');
       setAmountInput('');
       if (nextKind === 'CREDIT_CARD_INSTALLMENT') {
@@ -139,6 +195,7 @@ export function ObligationFormModal({
         'cat-bills';
       setCategoryId(defaultCat);
       setDueDayInput('15');
+      setNextDueDateInput('');
       setTotalTermsInput('12');
       setPaidTermsInput('0');
       setIsAutoPaid(false);
@@ -151,6 +208,7 @@ export function ObligationFormModal({
     setKind(nextKind);
     setFormError(null);
     if (nextKind === 'CREDIT_CARD_INSTALLMENT') {
+      setFrequency('MONTHLY');
       if (!creditCardAccounts.some((a) => a.id === accountId)) {
         setAccountId(creditCardAccounts[0]?.id ?? accounts[0]?.id ?? '');
       }
@@ -159,9 +217,43 @@ export function ObligationFormModal({
     }
   };
 
+  /**
+   * Updates billing frequency and prefills today's date when switching to a sub-monthly cycle.
+   */
+  const handleSelectFrequency = (nextFreq: CommitmentFrequency) => {
+    setFrequency(nextFreq);
+    setFormError(null);
+    if (isSubMonthlyFrequency(nextFreq) && !nextDueDateInput.trim()) {
+      setNextDueDateInput(formatCalendarDateString(new Date()));
+    }
+  };
+
   const selectableAccounts =
     kind === 'CREDIT_CARD_INSTALLMENT' ? creditCardAccounts : accounts;
   const selectedAccount = accounts.find((a) => a.id === accountId) ?? accounts[0];
+  const isSubMonthly = isSubMonthlyFrequency(frequency);
+  const parsedPreviewMinor = isSubMonthly ? parseDecimalToMinorUnits(amountInput) : null;
+  const trimmedNextDuePreview = nextDueDateInput.trim();
+  const parsedNextDuePreview =
+    isSubMonthly && trimmedNextDuePreview.length > 0
+      ? parseCalendarDate(trimmedNextDuePreview)
+      : null;
+  const upcomingPreviewDates = parsedNextDuePreview
+    ? [
+        formatCalendarDateShort(trimmedNextDuePreview),
+        formatCalendarDateShort(
+          advanceNextDueDateByCycles(trimmedNextDuePreview, frequency, 1),
+        ),
+        formatCalendarDateShort(
+          advanceNextDueDateByCycles(trimmedNextDuePreview, frequency, 2),
+        ),
+      ]
+    : null;
+  const parsedAnchorDay = Number.parseInt(dueDayInput.trim(), 10);
+  const anchorDueDay =
+    Number.isInteger(parsedAnchorDay) && parsedAnchorDay >= 1 && parsedAnchorDay <= 31
+      ? parsedAnchorDay
+      : undefined;
 
   const handleSubmit = async () => {
     const trimmedName = name.trim();
@@ -172,7 +264,7 @@ export function ObligationFormModal({
 
     const amountMinor = parseDecimalToMinorUnits(amountInput);
     if (amountMinor === null || amountMinor <= 0) {
-      setFormError('Please enter a monthly amount greater than 0.');
+      setFormError('Please enter an amount greater than 0.');
       return;
     }
 
@@ -186,10 +278,31 @@ export function ObligationFormModal({
       return;
     }
 
-    const parsedDueDay = Number.parseInt(dueDayInput.trim(), 10);
-    if (!Number.isInteger(parsedDueDay) || parsedDueDay < 1 || parsedDueDay > 31) {
-      setFormError('Due day must be a whole number from 1 to 31.');
-      return;
+    const trimmedNextDue = nextDueDateInput.trim();
+    let parsedDueDay: number;
+    if (isSubMonthlyFrequency(frequency)) {
+      const parsedNextDue = parseCalendarDate(trimmedNextDue);
+      if (!parsedNextDue) {
+        setFormError('Please enter a valid Next Due Date in YYYY-MM-DD format.');
+        return;
+      }
+      parsedDueDay = parsedNextDue.getDate();
+    } else if (
+      (frequency === 'QUARTERLY' || frequency === 'YEARLY') &&
+      trimmedNextDue.length > 0
+    ) {
+      const parsedNextDue = parseCalendarDate(trimmedNextDue);
+      if (!parsedNextDue) {
+        setFormError('Please enter a valid Next Due Date in YYYY-MM-DD format.');
+        return;
+      }
+      parsedDueDay = parsedNextDue.getDate();
+    } else {
+      parsedDueDay = Number.parseInt(dueDayInput.trim(), 10);
+      if (!Number.isInteger(parsedDueDay) || parsedDueDay < 1 || parsedDueDay > 31) {
+        setFormError('Due day must be a whole number from 1 to 31.');
+        return;
+      }
     }
 
     let totalInstallments: number | undefined;
@@ -199,16 +312,31 @@ export function ObligationFormModal({
       const parsedTotal = Number.parseInt(totalTermsInput.trim(), 10);
       const parsedPaid = Number.parseInt(paidTermsInput.trim() || '0', 10);
       if (!Number.isInteger(parsedTotal) || parsedTotal <= 0) {
-        setFormError('Total months must be at least 1.');
+        setFormError(
+          frequency !== 'MONTHLY'
+            ? 'Total cycles must be at least 1.'
+            : 'Total months must be at least 1.',
+        );
         return;
       }
       if (!Number.isInteger(parsedPaid) || parsedPaid < 0 || parsedPaid > parsedTotal) {
-        setFormError('Months already paid must be between 0 and total months.');
+        setFormError(
+          frequency !== 'MONTHLY'
+            ? 'Cycles already paid must be between 0 and total cycles.'
+            : 'Months already paid must be between 0 and total months.',
+        );
         return;
       }
       totalInstallments = parsedTotal;
       paidInstallments = parsedPaid;
     }
+
+    const nextDueDateToSave =
+      frequency === 'MONTHLY'
+        ? editingCommitment?.nextDueDate
+        : trimmedNextDue.length > 0
+          ? trimmedNextDue
+          : undefined;
 
     setFormError(null);
     try {
@@ -220,16 +348,14 @@ export function ObligationFormModal({
         currency: selectedAccount.currency ?? DEFAULT_CURRENCY,
         accountId: selectedAccount.id,
         categoryId: categoryId || expenseCategories[0]?.id || 'cat-bills',
-        frequency: 'MONTHLY',
+        frequency,
         dueDay: parsedDueDay,
         isAutoPaid,
         isActive: editingCommitment?.isActive ?? true,
         ...(totalInstallments !== undefined ? { totalInstallments } : {}),
         paidInstallments,
         ...(editingCommitment?.dueLabel ? { dueLabel: editingCommitment.dueLabel } : {}),
-        ...(editingCommitment?.nextDueDate
-          ? { nextDueDate: editingCommitment.nextDueDate }
-          : {}),
+        ...(nextDueDateToSave ? { nextDueDate: nextDueDateToSave } : {}),
         ...(editingCommitment?.previousNextDueDate
           ? { previousNextDueDate: editingCommitment.previousNextDueDate }
           : {}),
@@ -390,13 +516,50 @@ export function ObligationFormModal({
                 />
               </View>
 
+              {/* Billing Frequency (Bills & Loans) */}
+              {(kind === 'BILL' || kind === 'LOAN') && (
+                <View className="gap-1.5">
+                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                    Billing Frequency
+                  </ThemedText>
+                  <View className="flex-row flex-wrap gap-2">
+                    {FREQUENCY_OPTIONS.map((option) => {
+                      const isSelected = frequency === option.key;
+                      return (
+                        <Pressable
+                          key={option.key}
+                          onPress={() => handleSelectFrequency(option.key)}
+                          disabled={upsertMutation.isPending}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Billing frequency ${option.label}`}
+                          accessibilityState={{ selected: isSelected }}
+                          className={`min-h-[44px] px-3 py-2 rounded-xl border justify-center ${
+                            isSelected
+                              ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
+                              : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-75'
+                          }`}
+                        >
+                          <ThemedText
+                            className={`text-xs font-semibold ${
+                              isSelected
+                                ? 'text-brand-500 dark:text-brand-400'
+                                : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
+                            }`}
+                          >
+                            {option.label}
+                          </ThemedText>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
+
               {/* Amount & Due Day */}
               <View className="flex-row gap-3">
                 <View className="flex-1 gap-1.5">
                   <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                    {kind === 'BILL'
-                      ? 'Estimated Monthly (PHP)'
-                      : 'Monthly Payment (PHP)'}
+                    {getAmountFieldLabel(kind, frequency)}
                   </ThemedText>
                   <TextInput
                     value={amountInput}
@@ -406,7 +569,7 @@ export function ObligationFormModal({
                     }}
                     placeholder="0.00"
                     placeholderTextColor={theme.textMuted}
-                    accessibilityLabel="Monthly payment amount"
+                    accessibilityLabel={getAmountFieldLabel(kind, frequency)}
                     keyboardType="decimal-pad"
                     inputMode="decimal"
                     editable={!upsertMutation.isPending}
@@ -415,34 +578,115 @@ export function ObligationFormModal({
                   />
                 </View>
 
-                <View className="w-28 gap-1.5">
+                {frequency === 'MONTHLY' ? (
+                  <View className="w-28 gap-1.5">
+                    <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                      Due Day
+                    </ThemedText>
+                    <TextInput
+                      value={dueDayInput}
+                      onChangeText={(text) => {
+                        setDueDayInput(text.replace(/[^0-9]/g, ''));
+                        if (formError) setFormError(null);
+                      }}
+                      placeholder="15"
+                      placeholderTextColor={theme.textMuted}
+                      accessibilityLabel="Monthly due day (1 to 31)"
+                      keyboardType="number-pad"
+                      maxLength={2}
+                      editable={!upsertMutation.isPending}
+                      style={TABULAR_NUMS_STYLE}
+                      className="h-12 px-4 rounded-xl bg-ledger-canvas dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-base font-bold text-center"
+                    />
+                  </View>
+                ) : null}
+              </View>
+
+              {isSubMonthly && parsedPreviewMinor !== null && parsedPreviewMinor > 0 ? (
+                <ThemedText
+                  numeric
+                  style={TABULAR_NUMS_STYLE}
+                  className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
+                >
+                  {frequency === 'BIWEEKLY'
+                    ? `Approx. ${formatMinorUnits(parsedPreviewMinor * 2, selectedAccount?.currency ?? DEFAULT_CURRENCY)} / mo (2 payments; ${formatMinorUnits(parsedPreviewMinor * 3, selectedAccount?.currency ?? DEFAULT_CURRENCY)} in 3-payment months)`
+                    : `Approx. ${formatMinorUnits(parsedPreviewMinor * 4, selectedAccount?.currency ?? DEFAULT_CURRENCY)} / mo (4 payments; ${formatMinorUnits(parsedPreviewMinor * 5, selectedAccount?.currency ?? DEFAULT_CURRENCY)} in 5-week months)`}
+                </ThemedText>
+              ) : null}
+
+              {frequency !== 'MONTHLY' ? (
+                <View className="gap-2">
                   <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                    Due Day
+                    {isSubMonthly
+                      ? 'Next Due Date (YYYY-MM-DD)'
+                      : 'Next Due Date (Optional, YYYY-MM-DD)'}
                   </ThemedText>
                   <TextInput
-                    value={dueDayInput}
+                    value={nextDueDateInput}
                     onChangeText={(text) => {
-                      setDueDayInput(text.replace(/[^0-9]/g, ''));
+                      setNextDueDateInput(text);
                       if (formError) setFormError(null);
                     }}
-                    placeholder="15"
+                    placeholder="2026-12-12"
                     placeholderTextColor={theme.textMuted}
-                    accessibilityLabel="Monthly due day (1 to 31)"
-                    keyboardType="number-pad"
-                    maxLength={2}
+                    accessibilityLabel="Next due date in YYYY-MM-DD format"
+                    keyboardType="numbers-and-punctuation"
+                    maxLength={10}
                     editable={!upsertMutation.isPending}
                     style={TABULAR_NUMS_STYLE}
-                    className="h-12 px-4 rounded-xl bg-ledger-canvas dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-base font-bold text-center"
+                    className="h-12 px-4 rounded-xl bg-ledger-canvas dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-sm font-bold"
                   />
+                  <View className="flex-row flex-wrap gap-2">
+                    {NEXT_DUE_PRESETS.map((preset) => {
+                      const presetDate = getNextDueDatePreset(preset.key, anchorDueDay);
+                      const isSelected = trimmedNextDuePreview === presetDate;
+                      return (
+                        <Pressable
+                          key={preset.key}
+                          onPress={() => {
+                            setNextDueDateInput(presetDate);
+                            if (formError) setFormError(null);
+                          }}
+                          disabled={upsertMutation.isPending}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Set next due date to ${preset.label}`}
+                          accessibilityState={{ selected: isSelected }}
+                          className={`min-h-[44px] px-3 py-2 rounded-xl border justify-center ${
+                            isSelected
+                              ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
+                              : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-75'
+                          }`}
+                        >
+                          <ThemedText
+                            className={`text-xs font-semibold ${
+                              isSelected
+                                ? 'text-brand-500 dark:text-brand-400'
+                                : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
+                            }`}
+                          >
+                            {preset.label}
+                          </ThemedText>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  {upcomingPreviewDates ? (
+                    <ThemedText
+                      numeric
+                      className="text-xs font-semibold text-ledger-teal dark:text-ledger-teal-dark"
+                    >
+                      Upcoming: {upcomingPreviewDates.join(' · ')}
+                    </ThemedText>
+                  ) : null}
                 </View>
-              </View>
+              ) : null}
 
               {/* Installment / Loan Term Progress */}
               {(kind === 'CREDIT_CARD_INSTALLMENT' || kind === 'LOAN') && (
                 <View className="flex-row gap-3">
                   <View className="flex-1 gap-1.5">
                     <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                      Total Months
+                      {frequency !== 'MONTHLY' ? 'Total Cycles' : 'Total Months'}
                     </ThemedText>
                     <TextInput
                       value={totalTermsInput}
@@ -451,7 +695,9 @@ export function ObligationFormModal({
                       }
                       placeholder="12"
                       placeholderTextColor={theme.textMuted}
-                      accessibilityLabel="Total months"
+                      accessibilityLabel={
+                        frequency !== 'MONTHLY' ? 'Total cycles' : 'Total months'
+                      }
                       keyboardType="number-pad"
                       maxLength={3}
                       editable={!upsertMutation.isPending}
@@ -471,7 +717,11 @@ export function ObligationFormModal({
                       }
                       placeholder="0"
                       placeholderTextColor={theme.textMuted}
-                      accessibilityLabel="Months already paid"
+                      accessibilityLabel={
+                        frequency !== 'MONTHLY'
+                          ? 'Cycles already paid'
+                          : 'Months already paid'
+                      }
                       keyboardType="number-pad"
                       maxLength={3}
                       editable={!upsertMutation.isPending}
@@ -573,13 +823,13 @@ export function ObligationFormModal({
                   onPress={() => setIsAutoPaid((prev) => !prev)}
                   disabled={upsertMutation.isPending}
                   accessibilityRole="switch"
-                  accessibilityLabel="Auto-paid monthly"
+                  accessibilityLabel="Auto-debited"
                   accessibilityState={{ checked: isAutoPaid }}
                   className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark flex-row items-center justify-between"
                 >
                   <View className="flex-1 pr-3">
                     <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
-                      Auto-debited monthly
+                      Auto-debited
                     </ThemedText>
                     <ThemedText className="text-[11px] text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
                       Visual reminder badge for automatic deductions

@@ -13,11 +13,14 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   advanceNextDueDateByCycles,
+  computeCommitmentNetPayment,
   formatCalendarDateShort,
   formatCalendarDateString,
+  formatCommitmentCycleUnit,
   formatMinorUnits,
   formatPeriodMonthShort,
   getAccountTypeLabel,
+  isSubMonthlyFrequency,
   MAX_SAFE_MONEY_MINOR,
   minorUnitsToDecimalInput,
   normalizeDecimalInput,
@@ -45,8 +48,6 @@ export interface PayObligationModalProps {
   onPaid: (message: string) => void;
 }
 
-const CYCLE_PRESETS = [1, 2, 3, 6] as const;
-
 export function PayObligationModal({
   visible,
   commitment,
@@ -63,6 +64,7 @@ export function PayObligationModal({
   const payMutation = usePayRecurringCommitment();
 
   const [cyclesCount, setCyclesCount] = useState(1);
+  const [advanceDeductionInput, setAdvanceDeductionInput] = useState('0');
   const [amountInput, setAmountInput] = useState('');
   const [dateInput, setDateInput] = useState(() =>
     formatCalendarDateString(new Date()),
@@ -91,8 +93,14 @@ export function PayObligationModal({
       return;
     }
     initializedKeyRef.current = initKey;
+    const net = computeCommitmentNetPayment(commitment, 1);
     setCyclesCount(1);
-    setAmountInput(minorUnitsToDecimalInput(commitment.amountMinor));
+    setAdvanceDeductionInput(
+      net.appliedAdvanceMinor > 0
+        ? minorUnitsToDecimalInput(net.appliedAdvanceMinor)
+        : '0',
+    );
+    setAmountInput(minorUnitsToDecimalInput(net.netCashMinor));
     setDateInput(formatCalendarDateString(new Date()));
     const fallbackAccount =
       payAccounts.find((a) => a.id === commitment.accountId)?.id ??
@@ -106,6 +114,7 @@ export function PayObligationModal({
     return null;
   }
 
+  const isSubMonthly = isSubMonthlyFrequency(commitment.frequency);
   const isVariableBill = commitment.kind === 'BILL';
   const remainingTerms =
     typeof commitment.totalInstallments === 'number' &&
@@ -115,7 +124,9 @@ export function PayObligationModal({
   const maxCycles = remainingTerms !== null ? Math.max(1, remainingTerms) : 120;
   const effectiveCycles = Math.min(cyclesCount, maxCycles);
   const isAdvanceMode = mode === 'advance' || effectiveCycles > 1;
-  const cyclePresets = CYCLE_PRESETS.filter((n) => n <= maxCycles);
+  const cyclePresets = (isSubMonthly ? [1, 2, 3, 4] : [1, 2, 3, 6]).filter(
+    (n) => n <= maxCycles,
+  );
 
   const parsedDateIso = parseDateInputToIso(dateInput);
   const basePeriod = formatCalendarDateString(
@@ -141,14 +152,64 @@ export function PayObligationModal({
           commitment.dueDay,
         )
       : null;
+  const lastCoveredDate =
+    isSubMonthly && commitment.nextDueDate && !willPayOff
+      ? resolvedEffective > 1
+        ? advanceNextDueDateByCycles(
+            commitment.nextDueDate,
+            commitment.frequency,
+            resolvedEffective - 1,
+            commitment.dueDay,
+          )
+        : commitment.nextDueDate
+      : null;
+  const estimateScopeLabel =
+    commitment.frequency === 'MONTHLY' ? 'monthly estimate' : 'baseline estimate';
+
+  const availableAdvanceMinor = commitment.advanceCreditMinor ?? 0;
+  const grossMinor = Math.min(
+    MAX_SAFE_MONEY_MINOR,
+    commitment.amountMinor * effectiveCycles,
+  );
+  const maxApplicableMinor = Math.min(availableAdvanceMinor, grossMinor);
+
+  const parseAdvanceDeduction = (rawInput: string): number => {
+    const trimmed = rawInput.trim();
+    if (trimmed === '' || trimmed === '0' || trimmed === '0.00') {
+      return 0;
+    }
+    const parsed = parseDecimalToMinorUnits(trimmed);
+    if (parsed === null) {
+      return 0;
+    }
+    return Math.max(0, Math.min(maxApplicableMinor, parsed));
+  };
+
+  const appliedAdvanceMinor =
+    availableAdvanceMinor > 0 ? parseAdvanceDeduction(advanceDeductionInput) : 0;
 
   const handleSelectCycles = (nextCount: number) => {
     const clamped = Math.max(1, Math.min(maxCycles, Math.trunc(nextCount)));
+    const net = computeCommitmentNetPayment(commitment, clamped);
     setCyclesCount(clamped);
+    setAdvanceDeductionInput(
+      net.appliedAdvanceMinor > 0
+        ? minorUnitsToDecimalInput(net.appliedAdvanceMinor)
+        : '0',
+    );
     setAmountInput(
-      minorUnitsToDecimalInput(
-        Math.min(MAX_SAFE_MONEY_MINOR, commitment.amountMinor * clamped),
-      ),
+      minorUnitsToDecimalInput(Math.min(MAX_SAFE_MONEY_MINOR, net.netCashMinor)),
+    );
+    if (errorMsg) setErrorMsg(null);
+  };
+
+  const handleApplyAdvanceDeduction = (nextDeductionMinor: number) => {
+    const clamped = Math.max(0, Math.min(maxApplicableMinor, Math.trunc(nextDeductionMinor)));
+    setAdvanceDeductionInput(
+      clamped > 0 ? minorUnitsToDecimalInput(clamped) : '0',
+    );
+    setAmountInput(
+      minorUnitsToDecimalInput(Math.max(0, grossMinor - clamped)),
     );
     if (errorMsg) setErrorMsg(null);
   };
@@ -158,6 +219,8 @@ export function PayObligationModal({
     MAX_SAFE_MONEY_MINOR,
     commitment.amountMinor * effectiveCycles,
   );
+  const isSettledByAdvanceOnly =
+    parsedInputMinor === 0 && appliedAdvanceMinor > 0;
   const showPerCycleEquivalent =
     effectiveCycles > 1 &&
     parsedInputMinor !== null &&
@@ -165,8 +228,12 @@ export function PayObligationModal({
     parsedInputMinor !== expectedMultiMinor;
 
   const handleConfirm = async () => {
-    const parsedMinor = parseDecimalToMinorUnits(amountInput);
-    if (parsedMinor === null || parsedMinor <= 0) {
+    const parsedCashMinor = parseDecimalToMinorUnits(amountInput);
+    if (
+      parsedCashMinor === null ||
+      parsedCashMinor < 0 ||
+      (parsedCashMinor === 0 && appliedAdvanceMinor === 0)
+    ) {
       setErrorMsg('Please enter an amount greater than 0.');
       return;
     }
@@ -177,7 +244,10 @@ export function PayObligationModal({
       return;
     }
 
-    const expectedDefaultMinor = commitment.amountMinor * effectiveCycles;
+    const expectedNetCashMinor = Math.max(
+      0,
+      commitment.amountMinor * effectiveCycles - appliedAdvanceMinor,
+    );
     setErrorMsg(null);
     try {
       await payMutation.mutateAsync({
@@ -186,19 +256,42 @@ export function PayObligationModal({
         accountId: accountId || commitment.accountId,
         cyclesCount: effectiveCycles,
         isAdvancePayment: isAdvanceMode,
+        advanceAppliedMinor:
+          appliedAdvanceMinor > 0 ? appliedAdvanceMinor : undefined,
         actualAmountMinor:
-          parsedMinor !== expectedDefaultMinor ? parsedMinor : undefined,
+          parsedCashMinor > 0 && parsedCashMinor !== expectedNetCashMinor
+            ? parsedCashMinor
+            : undefined,
       });
-      onPaid(
-        isAdvanceMode
-          ? `Advance paid ${commitment.name} (${effectiveCycles} ${
-              effectiveCycles === 1 ? 'cycle' : 'cycles'
-            } · ${formatMinorUnits(parsedMinor, commitment.currency)}).`
-          : `Paid ${commitment.name} (${formatMinorUnits(
-              parsedMinor,
-              commitment.currency,
-            )}).`,
-      );
+      if (parsedCashMinor === 0 && appliedAdvanceMinor > 0) {
+        onPaid(
+          `Settled ${commitment.name} using ${formatMinorUnits(
+            appliedAdvanceMinor,
+            commitment.currency,
+          )} advance credit.`,
+        );
+      } else if (appliedAdvanceMinor > 0) {
+        onPaid(
+          `Paid ${commitment.name} (${formatMinorUnits(
+            parsedCashMinor,
+            commitment.currency,
+          )} cash + ${formatMinorUnits(
+            appliedAdvanceMinor,
+            commitment.currency,
+          )} advance).`,
+        );
+      } else {
+        onPaid(
+          isAdvanceMode
+            ? `Advance paid ${commitment.name} (${effectiveCycles} ${
+                effectiveCycles === 1 ? 'cycle' : 'cycles'
+              } · ${formatMinorUnits(parsedCashMinor, commitment.currency)}).`
+            : `Paid ${commitment.name} (${formatMinorUnits(
+                parsedCashMinor,
+                commitment.currency,
+              )}).`,
+        );
+      }
       onClose();
     } catch (error: unknown) {
       setErrorMsg(
@@ -289,7 +382,9 @@ export function PayObligationModal({
                   <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
                     {mode === 'advance'
                       ? 'Cycles to Advance Pay'
-                      : 'Cycles / Months to Pay'}
+                      : isSubMonthly
+                        ? 'Cycles to Pay'
+                        : 'Cycles / Months to Pay'}
                   </ThemedText>
                   {remainingTerms !== null ? (
                     <ThemedText
@@ -304,13 +399,21 @@ export function PayObligationModal({
                 <View className="flex-row flex-wrap items-center gap-2">
                   {cyclePresets.map((preset) => {
                     const isSelected = effectiveCycles === preset;
+                    const presetAccessibilityLabel =
+                      commitment.frequency === 'BIWEEKLY'
+                        ? `Pay ${preset} ${preset === 1 ? 'biweekly payment' : 'biweekly payments'}`
+                        : `Pay ${preset} ${formatCommitmentCycleUnit(commitment.frequency, preset)}`;
+                    const presetLabel =
+                      commitment.frequency === 'BIWEEKLY'
+                        ? `${preset}x`
+                        : `${preset} ${formatCommitmentCycleUnit(commitment.frequency, preset, true)}`;
                     return (
                       <Pressable
                         key={preset}
                         onPress={() => handleSelectCycles(preset)}
                         disabled={payMutation.isPending}
                         accessibilityRole="button"
-                        accessibilityLabel={`Pay ${preset} ${preset === 1 ? 'month' : 'months'}`}
+                        accessibilityLabel={presetAccessibilityLabel}
                         accessibilityState={{ selected: isSelected }}
                         className={`min-h-[44px] min-w-[44px] px-3 py-2 rounded-xl border items-center justify-center ${
                           isSelected
@@ -326,7 +429,7 @@ export function PayObligationModal({
                               : 'text-ledger-ink dark:text-ledger-ink-dark'
                           }`}
                         >
-                          {preset === 1 ? '1 mo' : `${preset} mos`}
+                          {presetLabel}
                         </ThemedText>
                       </Pressable>
                     );
@@ -337,7 +440,7 @@ export function PayObligationModal({
                       onPress={() => handleSelectCycles(remainingTerms)}
                       disabled={payMutation.isPending}
                       accessibilityRole="button"
-                      accessibilityLabel={`Pay off all ${remainingTerms} remaining months`}
+                      accessibilityLabel={`Pay off all ${remainingTerms} remaining ${formatCommitmentCycleUnit(commitment.frequency, remainingTerms)}`}
                       accessibilityState={{
                         selected: effectiveCycles === remainingTerms,
                       }}
@@ -402,15 +505,136 @@ export function PayObligationModal({
                 <View className="px-3 py-2 rounded-xl bg-ledger-pine-soft dark:bg-ledger-pine-dark-soft border border-ledger-border dark:border-ledger-border-dark">
                   <ThemedText className="text-xs font-semibold text-ledger-pine dark:text-ledger-pine-dark">
                     {willPayOff && commitment.totalInstallments
-                      ? `Pays off all ${remainingTerms} remaining months (${commitment.totalInstallments}/${commitment.totalInstallments} paid)`
-                      : `Covers through ${formatPeriodMonthShort(targetPeriod)}${
-                          previewNextDue
-                            ? ` · Next due ${formatCalendarDateShort(previewNextDue)}`
-                            : ''
-                        }`}
+                      ? `Pays off all ${remainingTerms} remaining ${formatCommitmentCycleUnit(commitment.frequency, remainingTerms ?? 0)} (${commitment.totalInstallments}/${commitment.totalInstallments} paid)`
+                      : isSubMonthly && commitment.nextDueDate
+                        ? resolvedEffective === 1
+                          ? `Pays ${formatCalendarDateShort(commitment.nextDueDate)}${
+                              previewNextDue
+                                ? ` · Next due ${formatCalendarDateShort(previewNextDue)}`
+                                : ''
+                            }`
+                          : `Pays ${resolvedEffective} payments (${formatCalendarDateShort(commitment.nextDueDate)} - ${formatCalendarDateShort(lastCoveredDate ?? commitment.nextDueDate)})${
+                              previewNextDue
+                                ? ` · Next due ${formatCalendarDateShort(previewNextDue)}`
+                                : ''
+                            }`
+                        : `Covers through ${formatPeriodMonthShort(targetPeriod)}${
+                            previewNextDue
+                              ? ` · Next due ${formatCalendarDateShort(previewNextDue)}`
+                              : ''
+                          }`}
                   </ThemedText>
                 </View>
               </View>
+
+              {/* Deduct from Advance */}
+              {availableAdvanceMinor > 0 ? (
+                <View className="gap-2 p-3.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark">
+                  <View className="flex-row items-center justify-between gap-2">
+                    <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                      Deduct from Advance
+                    </ThemedText>
+                    <ThemedText
+                      numeric
+                      style={TABULAR_NUMS_STYLE}
+                      className="text-xs font-semibold text-ledger-pine dark:text-ledger-pine-dark"
+                    >
+                      Available advance:{' '}
+                      {formatMinorUnits(availableAdvanceMinor, commitment.currency)}
+                    </ThemedText>
+                  </View>
+
+                  <View className="flex-row flex-wrap items-center gap-2">
+                    {[
+                      { label: 'None', amountMinor: 0 },
+                      ...(maxApplicableMinor > 50_000
+                        ? [{ label: '500', amountMinor: 50_000 }]
+                        : []),
+                      ...(maxApplicableMinor > 100_000
+                        ? [{ label: '1,000', amountMinor: 100_000 }]
+                        : []),
+                      ...(maxApplicableMinor > 0
+                        ? [
+                            {
+                              label: `Max (${formatMinorUnits(
+                                maxApplicableMinor,
+                                commitment.currency,
+                              )})`,
+                              amountMinor: maxApplicableMinor,
+                            },
+                          ]
+                        : []),
+                    ].map((chip) => {
+                      const isSelected = appliedAdvanceMinor === chip.amountMinor;
+                      return (
+                        <Pressable
+                          key={chip.label}
+                          onPress={() => handleApplyAdvanceDeduction(chip.amountMinor)}
+                          disabled={payMutation.isPending}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Deduct ${chip.label} from advance`}
+                          accessibilityState={{ selected: isSelected }}
+                          className={`min-h-[44px] min-w-[44px] px-3 py-2 rounded-xl border items-center justify-center ${
+                            isSelected
+                              ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
+                              : 'bg-ledger-surface dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark active:opacity-75'
+                          }`}
+                        >
+                          <ThemedText
+                            numeric
+                            style={TABULAR_NUMS_STYLE}
+                            className={`text-xs font-bold ${
+                              isSelected
+                                ? 'text-brand-500 dark:text-brand-400'
+                                : 'text-ledger-ink dark:text-ledger-ink-dark'
+                            }`}
+                          >
+                            {chip.label}
+                          </ThemedText>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  <TextInput
+                    value={advanceDeductionInput}
+                    onChangeText={(text) => {
+                      const normalized = normalizeDecimalInput(text);
+                      setAdvanceDeductionInput(normalized);
+                      const trimmed = normalized.trim();
+                      if (
+                        trimmed === '' ||
+                        trimmed === '0' ||
+                        trimmed === '0.00'
+                      ) {
+                        setAmountInput(minorUnitsToDecimalInput(grossMinor));
+                      } else {
+                        const parsed = parseDecimalToMinorUnits(trimmed);
+                        if (parsed !== null) {
+                          const clamped = Math.max(
+                            0,
+                            Math.min(maxApplicableMinor, parsed),
+                          );
+                          setAmountInput(
+                            minorUnitsToDecimalInput(
+                              Math.max(0, grossMinor - clamped),
+                            ),
+                          );
+                        }
+                      }
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    placeholder="0.00"
+                    placeholderTextColor={theme.textMuted}
+                    accessibilityLabel="Advance deduction amount"
+                    keyboardType="decimal-pad"
+                    inputMode="decimal"
+                    editable={!payMutation.isPending}
+                    style={TABULAR_NUMS_STYLE}
+                    className="h-12 px-4 rounded-xl bg-ledger-canvas dark:bg-ledger-surface-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-sm font-bold"
+                  />
+                </View>
+              ) : null}
 
               <View className="gap-1.5">
                 <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
@@ -436,8 +660,8 @@ export function PayObligationModal({
                 {isVariableBill ? (
                   <ThemedText className="text-xs text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
                     {effectiveCycles === 1
-                      ? `Estimated baseline: ${formatMinorUnits(commitment.amountMinor, commitment.currency)}. Changing this amount logs today's exact bill without changing your monthly estimate.`
-                      : `Estimated total: ${formatMinorUnits(expectedMultiMinor, commitment.currency)} (${formatMinorUnits(commitment.amountMinor, commitment.currency)} × ${effectiveCycles} mos). Edit the total if your advance bill differs — your monthly estimate stays unchanged.`}
+                      ? `Estimated baseline: ${formatMinorUnits(commitment.amountMinor, commitment.currency)}. Changing this amount logs today's exact bill without changing your ${estimateScopeLabel}.`
+                      : `Estimated total: ${formatMinorUnits(expectedMultiMinor, commitment.currency)} (${formatMinorUnits(commitment.amountMinor, commitment.currency)} × ${effectiveCycles} ${formatCommitmentCycleUnit(commitment.frequency, effectiveCycles, true)}). Edit the total if your advance bill differs — your ${estimateScopeLabel} stays unchanged.`}
                   </ThemedText>
                 ) : null}
                 {showPerCycleEquivalent && parsedInputMinor !== null ? (
@@ -475,41 +699,58 @@ export function PayObligationModal({
                 />
               </View>
 
-              <View className="gap-1.5">
-                <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                  Pay From Account
-                </ThemedText>
-                <View className="flex-row flex-wrap gap-2">
-                  {payAccounts.map((acc) => {
-                    const isSelected = accountId === acc.id;
-                    return (
-                      <Pressable
-                        key={acc.id}
-                        onPress={() => setAccountId(acc.id)}
-                        disabled={payMutation.isPending}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Pay from ${acc.name}`}
-                        accessibilityState={{ selected: isSelected }}
-                        className={`min-h-[44px] px-3.5 py-2 rounded-xl border justify-center ${
-                          isSelected
-                            ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
-                            : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-75'
-                        }`}
-                      >
-                        <ThemedText
-                          className={`text-xs font-semibold ${
+              {isSettledByAdvanceOnly ? (
+                <View className="px-3.5 py-2.5 rounded-xl bg-ledger-pine-soft dark:bg-ledger-pine-dark-soft border border-ledger-border dark:border-ledger-border-dark">
+                  <ThemedText
+                    numeric
+                    style={TABULAR_NUMS_STYLE}
+                    className="text-xs font-semibold text-ledger-pine dark:text-ledger-pine-dark"
+                  >
+                    Settled from advance credit (
+                    {formatMinorUnits(
+                      Math.max(0, availableAdvanceMinor - appliedAdvanceMinor),
+                      commitment.currency,
+                    )}{' '}
+                    remaining afterward)
+                  </ThemedText>
+                </View>
+              ) : (
+                <View className="gap-1.5">
+                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                    Pay From Account
+                  </ThemedText>
+                  <View className="flex-row flex-wrap gap-2">
+                    {payAccounts.map((acc) => {
+                      const isSelected = accountId === acc.id;
+                      return (
+                        <Pressable
+                          key={acc.id}
+                          onPress={() => setAccountId(acc.id)}
+                          disabled={payMutation.isPending}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Pay from ${acc.name}`}
+                          accessibilityState={{ selected: isSelected }}
+                          className={`min-h-[44px] px-3.5 py-2 rounded-xl border justify-center ${
                             isSelected
-                              ? 'text-brand-500 dark:text-brand-400'
-                              : 'text-ledger-ink dark:text-ledger-ink-dark'
+                              ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
+                              : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-75'
                           }`}
                         >
-                          {acc.name} · {getAccountTypeLabel(acc.accountType)}
-                        </ThemedText>
-                      </Pressable>
-                    );
-                  })}
+                          <ThemedText
+                            className={`text-xs font-semibold ${
+                              isSelected
+                                ? 'text-brand-500 dark:text-brand-400'
+                                : 'text-ledger-ink dark:text-ledger-ink-dark'
+                            }`}
+                          >
+                            {acc.name} · {getAccountTypeLabel(acc.accountType)}
+                          </ThemedText>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
                 </View>
-              </View>
+              )}
 
               <View className="flex-row gap-2.5 pt-2 border-t border-ledger-border dark:border-ledger-border-dark">
                 <Pressable
@@ -529,7 +770,11 @@ export function PayObligationModal({
                   disabled={payMutation.isPending}
                   accessibilityRole="button"
                   accessibilityLabel={
-                    isAdvanceMode ? 'Confirm Advance Payment' : 'Confirm Payment'
+                    isSettledByAdvanceOnly
+                      ? 'Settle from Advance'
+                      : isAdvanceMode
+                        ? 'Confirm Advance Payment'
+                        : 'Confirm Payment'
                   }
                   className={`flex-1 min-h-[44px] py-2.5 rounded-xl bg-brand-500 active:bg-brand-600 dark:bg-brand-400 items-center justify-center ${
                     payMutation.isPending ? 'opacity-70' : ''
@@ -539,9 +784,11 @@ export function PayObligationModal({
                     <ActivityIndicator size="small" color={theme.onPrimary} />
                   ) : (
                     <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-brand-900">
-                      {isAdvanceMode
-                        ? `Advance Pay (${effectiveCycles})`
-                        : 'Confirm Payment'}
+                      {isSettledByAdvanceOnly
+                        ? 'Settle from Advance'
+                        : isAdvanceMode
+                          ? `Advance Pay (${effectiveCycles})`
+                          : 'Confirm Payment'}
                     </ThemedText>
                   )}
                 </Pressable>

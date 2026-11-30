@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import {
   accountSchema,
   backupEnvelopeSchema,
@@ -10,6 +11,7 @@ import {
   getAccountLinkedRecords,
   getNextPaydayHorizonDate,
   incomeSourceSchema,
+  isCommitmentPaidForPeriod,
   isCommitmentPaidOff,
   normalizeBackupEnvelope,
   positiveAmountMinorSchema,
@@ -602,7 +604,8 @@ export async function payRecurringCommitment(params: {
   actualAmountMinor?: number;
   cyclesCount?: number;
   isAdvancePayment?: boolean;
-}): Promise<{ commitment: RecurringCommitment; transaction: Transaction }> {
+  advanceAppliedMinor?: number;
+}): Promise<{ commitment: RecurringCommitment; transaction: Transaction | null }> {
   const state = getCurrentSyncState();
   const commitment = state.recurringCommitments.find(
     (rc) => rc.id === params.commitmentId,
@@ -614,6 +617,9 @@ export async function payRecurringCommitment(params: {
   if (params.actualAmountMinor !== undefined) {
     positiveAmountMinorSchema.parse(params.actualAmountMinor);
   }
+  if (params.advanceAppliedMinor !== undefined) {
+    z.number().int().nonnegative().parse(params.advanceAppliedMinor);
+  }
 
   const paidDate = params.paidAtIso ? new Date(params.paidAtIso) : new Date();
   const validDate = Number.isNaN(paidDate.getTime()) ? new Date() : paidDate;
@@ -621,11 +627,7 @@ export async function payRecurringCommitment(params: {
   const requestedCycles = params.cyclesCount ?? 1;
   const isAdvance = params.isAdvancePayment === true || requestedCycles > 1;
 
-  if (
-    !isAdvance &&
-    commitment.lastPaidPeriod &&
-    commitment.lastPaidPeriod >= periodMonth
-  ) {
+  if (!isAdvance && isCommitmentPaidForPeriod(commitment, periodMonth)) {
     throw new Error('Already marked paid for this period.');
   }
 
@@ -652,19 +654,118 @@ export async function payRecurringCommitment(params: {
       ? { cyclesCount: params.cyclesCount }
       : {}),
     ...(isAdvance ? { isAdvancePayment: true } : {}),
+    ...(params.advanceAppliedMinor !== undefined && params.advanceAppliedMinor > 0
+      ? { advanceAppliedMinor: params.advanceAppliedMinor }
+      : {}),
   });
 
   const updatedCommitment = nextState.recurringCommitments.find(
     (rc) => rc.id === params.commitmentId,
   )!;
-  const createdTransaction = nextState.transactions.find(
-    (tx) => tx.id === transactionId,
-  )!;
+  const createdTransaction =
+    nextState.transactions.find((tx) => tx.id === transactionId) ?? null;
 
   return {
     commitment: updatedCommitment,
     transaction: createdTransaction,
   };
+}
+
+/**
+ * Records a cash advance ("bale") payment toward an active recurring commitment.
+ */
+export async function recordCommitmentAdvance(params: {
+  commitmentId: string;
+  amountMinor: number;
+  accountId?: string;
+  occurredAt?: string;
+  note?: string;
+}): Promise<{ commitment: RecurringCommitment; transaction: Transaction }> {
+  positiveAmountMinorSchema.parse(params.amountMinor);
+  const state = getCurrentSyncState();
+  const commitment = state.recurringCommitments.find(
+    (rc) => rc.id === params.commitmentId,
+  );
+  if (!commitment) {
+    throw new Error('Obligation not found.');
+  }
+  if (isCommitmentPaidOff(commitment)) {
+    throw new Error('This installment is already paid off.');
+  }
+
+  const targetAccountId = params.accountId ?? commitment.accountId;
+  const targetAccount = state.accounts.find((a) => a.id === targetAccountId);
+  if (!targetAccount) {
+    throw new Error('Selected payment account was not found.');
+  }
+  if (targetAccount.currency !== commitment.currency) {
+    throw new Error(
+      `Payment account currency (${targetAccount.currency}) must match ${commitment.name} currency (${commitment.currency}).`,
+    );
+  }
+
+  const transactionId = generateEntityId('tx');
+  const occurredAt = params.occurredAt ?? new Date().toISOString();
+
+  const nextState = enqueueSyncMutation({
+    opId: createSyncOpId(),
+    clientTimestamp: new Date().toISOString(),
+    type: 'commitment.advance',
+    commitmentId: commitment.id,
+    transactionId,
+    amountMinor: params.amountMinor,
+    accountId: targetAccountId,
+    occurredAt,
+    ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+  });
+
+  const updatedCommitment = nextState.recurringCommitments.find(
+    (rc) => rc.id === commitment.id,
+  );
+  const createdTransaction = nextState.transactions.find(
+    (tx) => tx.id === transactionId,
+  );
+  if (!updatedCommitment || !createdTransaction) {
+    throw new Error(
+      'Could not record cash advance. Please verify the selected account.',
+    );
+  }
+
+  return {
+    commitment: updatedCommitment,
+    transaction: createdTransaction,
+  };
+}
+
+/**
+ * Reverts the most recent cash advance recorded on a recurring commitment.
+ */
+export async function undoCommitmentAdvance(
+  commitmentId: string,
+): Promise<RecurringCommitment> {
+  const state = getCurrentSyncState();
+  const commitment = state.recurringCommitments.find(
+    (rc) => rc.id === commitmentId,
+  );
+  if (!commitment) {
+    throw new Error('Obligation not found.');
+  }
+
+  const nextState = enqueueSyncMutation({
+    opId: createSyncOpId(),
+    clientTimestamp: new Date().toISOString(),
+    type: 'commitment.undoAdvance',
+    commitmentId,
+  });
+
+  const updatedCommitment = nextState.recurringCommitments.find(
+    (rc) => rc.id === commitmentId,
+  );
+  if (!updatedCommitment) {
+    throw new Error('Obligation not found.');
+  }
+
+  return updatedCommitment;
 }
 
 export async function unpayRecurringCommitment(

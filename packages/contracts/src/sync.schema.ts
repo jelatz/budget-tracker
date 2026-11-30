@@ -126,10 +126,26 @@ export const syncMutationSchema = z.discriminatedUnion('type', [
     actualAmountMinor: positiveAmountMinorSchema.optional(),
     cyclesCount: z.number().int().min(1).max(120).optional(),
     isAdvancePayment: z.boolean().optional(),
+    advanceAppliedMinor: z.number().int().nonnegative().optional(),
   }),
   z.object({
     ...baseMutationFields,
     type: z.literal('commitment.unpay'),
+    commitmentId: z.string().min(1),
+  }),
+  z.object({
+    ...baseMutationFields,
+    type: z.literal('commitment.advance'),
+    commitmentId: z.string().min(1),
+    transactionId: z.string().min(1),
+    amountMinor: positiveAmountMinorSchema,
+    accountId: z.string().min(1).optional(),
+    occurredAt: z.string().datetime(),
+    note: z.string().trim().max(280).optional(),
+  }),
+  z.object({
+    ...baseMutationFields,
+    type: z.literal('commitment.undoAdvance'),
     commitmentId: z.string().min(1),
   }),
   z.object({
