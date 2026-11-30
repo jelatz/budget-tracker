@@ -44,6 +44,8 @@ Every screen and data-dependent component must gracefully handle all four asynch
 ### 5. Architectural Route Integrity
 - Route files in `apps/mobile/src/app/**` must remain **thin**: they only extract parameters and mount feature screens from `src/features/<feature>/screens/`.
 - No state machines, direct API calls, or complex layout structures in route files.
+- Every authenticated route added under `apps/mobile/src/app/` MUST be registered with a `<TabTrigger name="..." href="..." />` inside a `<TabList>` in `apps/mobile/src/common/components/app-tabs.tsx` (visible tab or hidden `<TabList asChild>` with plain-object `style={{ display: 'none' }}`), otherwise Expo SDK 58 `useVisibleTabsWithRedirect` silently redirects back to `/dashboard`.
+- Authenticated screens rendered inside `AppTabs` MUST use `SafeAreaView` with `edges={['top', 'left', 'right']}` (do not include `'bottom'`, which `AppTabs` already pads).
 
 ### 6. Automated Monorepo Checks
 The agent must execute and confirm clean passes (0 errors, 0 warnings) for:

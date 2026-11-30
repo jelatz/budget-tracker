@@ -81,6 +81,9 @@ Execute this audit whenever:
 - [ ] **Typed & Safe Navigation**:
   - Navigation actions must use `router.push()`, `router.replace()`, or `<Link href="..." />` from `expo-router`.
   - Query parameters must be validated and sanitized.
+- [ ] **`expo-router/ui` `<Tabs>` Route Registration (Authenticated Routes)**:
+  - Verify every authenticated route under `apps/mobile/src/app/` has a matching `<TabTrigger name="..." href="..." />` inside a `<TabList>` in `apps/mobile/src/common/components/app-tabs.tsx` (visible tab, or inside the hidden `<TabList asChild style={{ display: 'none' }}>` wrapping a `<View>` with a plain-object `style`, never an array).
+  - Confirm `SafeAreaView` on screens inside `AppTabs` uses `edges={['top', 'left', 'right']}` (omitting `'bottom'` to avoid double bottom-bar padding).
 
 ---
 

@@ -69,7 +69,9 @@ export default function AppTabs() {
               <SyncStatusBadge compact />
               <Pressable
                 onPress={() => {
-                  router.push('/settings');
+                  if (!isSettingsActive) {
+                    router.navigate('/settings');
+                  }
                 }}
                 accessibilityRole="button"
                 accessibilityLabel="Settings"
@@ -106,6 +108,7 @@ export default function AppTabs() {
 
       <Tabs
         key="auth-tabs"
+        options={{ backBehavior: 'history' }}
         style={{
           flex: 1,
           flexDirection: isDesktop ? 'row' : 'column-reverse',
@@ -143,10 +146,20 @@ export default function AppTabs() {
           </NavigationTabList>
         </TabList>
 
+        <TabList asChild style={{ display: 'none' }}>
+          <View
+            style={{ display: 'none' }}
+            pointerEvents="none"
+            accessible={false}
+            importantForAccessibility="no-hide-descendants">
+            <TabTrigger name="settings" href="/settings" />
+          </View>
+        </TabList>
+
         <TabSlot style={{ flex: 1, minWidth: 0, minHeight: 0 }} />
       </Tabs>
 
-      <QuickAddTransactionFab />
+      <QuickAddTransactionFab hidden={isSettingsActive} />
     </View>
   );
 }
@@ -368,7 +381,9 @@ export function NavigationTabList({
 
         <Pressable
           onPress={() => {
-            router.push('/settings');
+            if (!isSettingsActive) {
+              router.navigate('/settings');
+            }
           }}
           accessibilityRole="button"
           accessibilityLabel="Settings"

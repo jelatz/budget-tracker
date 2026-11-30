@@ -80,6 +80,7 @@ pnpm --filter @repo/mobile lint       # Lint mobile app
   - `hooks/`: Generic mobile hooks (e.g. `useVersionGate`).
   - `lib/`: Utilities such as `api-client.ts` and storage helpers.
 - Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
+- **Expo SDK 58 `expo-router/ui` `<Tabs>` Route Registration**: `apps/mobile/src/common/components/app-tabs.tsx` uses `expo-router/ui`'s `<Tabs>`. In Expo SDK 58, `useVisibleTabsWithRedirect` immediately redirects away from any filesystem route under `apps/mobile/src/app/` that is not declared via a `<TabTrigger name="..." href="..." />` inside a `<TabList>`. Every authenticated route MUST have a `<TabTrigger>` in `app-tabs.tsx` (use a hidden `<TabList asChild style={{ display: 'none' }}>` wrapping a `<View style={{ display: 'none' }} pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants">` with a plain-object `style`, never an array, for non-tab routes like `/settings`). Keep `options={{ backBehavior: 'history' }}` on `<Tabs>`, and use `SafeAreaView` `edges={['top', 'left', 'right']}` on screens mounted inside `AppTabs`.
 - Docs: https://docs.expo.dev/router/introduction.md
 
 > [!IMPORTANT]

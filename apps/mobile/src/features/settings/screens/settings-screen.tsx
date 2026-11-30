@@ -30,7 +30,7 @@ export function SettingsScreen() {
     <View
       className="flex-1 bg-ledger-canvas dark:bg-ledger-canvas-dark"
       style={{ backgroundColor: theme.background }}>
-      <SafeAreaView className="flex-1" edges={['top', 'bottom', 'left', 'right']}>
+      <SafeAreaView className="flex-1" edges={['top', 'left', 'right']}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           className="flex-1">
