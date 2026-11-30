@@ -2,8 +2,11 @@ import { randomUUID } from 'node:crypto';
 import {
   applySyncMutation,
   authSessionResponseSchema,
+  changePasswordResponseSchema,
   createInitialSyncDataState,
   type AuthSessionResponse,
+  type ChangePasswordInput,
+  type ChangePasswordResponse,
   type LoginInput,
   type RegisterInput,
 } from '@repo/contracts';
@@ -13,6 +16,7 @@ import {
   hashSessionToken,
   verifyPassword,
 } from '../../core/auth/crypto';
+import type { AuthenticatedSession } from '../../core/auth/middleware';
 import { AppError } from '../../core/errors';
 import type { AuthRepository } from './repository';
 
@@ -110,4 +114,43 @@ export async function handleDemoLogin(
   _repo: AuthRepository,
 ): Promise<AuthSessionResponse> {
   throw new AppError('FORBIDDEN', 'Demo login is disabled.');
+}
+
+export async function handleChangePassword(
+  repo: AuthRepository,
+  session: AuthenticatedSession,
+  input: ChangePasswordInput,
+): Promise<ChangePasswordResponse> {
+  const existing = await repo.findUserById(session.user.id);
+  if (!existing) {
+    throw new AppError('UNAUTHORIZED', 'Account not found.');
+  }
+
+  const valid = await verifyPassword(
+    input.currentPassword,
+    existing.passwordHash,
+  );
+  if (!valid) {
+    throw new AppError('UNAUTHORIZED', 'Current password is incorrect.');
+  }
+
+  if (input.currentPassword === input.newPassword) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      'New password must be different from your current password.',
+    );
+  }
+
+  const nextPasswordHash = await hashPassword(input.newPassword);
+  const updated = await repo.updatePasswordAndRevokeOtherSessions({
+    userId: session.user.id,
+    passwordHash: nextPasswordHash,
+    keepSessionId: session.sessionId,
+  });
+
+  if (!updated) {
+    throw new AppError('UNAUTHORIZED', 'Account not found.');
+  }
+
+  return changePasswordResponseSchema.parse({ success: true });
 }

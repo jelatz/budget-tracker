@@ -103,7 +103,7 @@ export function CalculatorKeypad({
                   onPress={() => onKeyPress(item.key)}
                   className={`flex-1 min-h-[44px] py-1 rounded-xl items-center justify-center border active:scale-95 ${
                     isOp
-                      ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-200 dark:border-ledger-border-dark hover:bg-brand-100 dark:hover:bg-ledger-selected-dark'
+                      ? 'bg-brand-50 dark:bg-brand-950 border-brand-200 dark:border-ledger-border-dark hover:bg-brand-100 dark:hover:bg-ledger-selected-dark'
                       : isAction
                         ? 'bg-ledger-surface dark:bg-ledger-surface-dark border-ledger-border-strong dark:border-ledger-border-strong-dark hover:bg-ledger-selected dark:hover:bg-ledger-selected-dark'
                         : 'bg-ledger-surface dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark hover:bg-ledger-selected dark:hover:bg-ledger-selected-dark'

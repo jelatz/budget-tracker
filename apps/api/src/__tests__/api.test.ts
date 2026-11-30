@@ -1,6 +1,7 @@
 import {
   applySyncMutations,
   authSessionResponseSchema,
+  changePasswordResponseSchema,
   createDestructiveConfirmation,
   DEFAULT_CATEGORIES,
   DEFAULT_CURRENCY,
@@ -50,6 +51,12 @@ function createMemoryRepos(): {
       const id = userIdByEmail.get(email);
       if (!id) return null;
       const rec = usersById.get(id);
+      if (!rec) return null;
+      return { user: rec.user, passwordHash: rec.passwordHash };
+    },
+
+    async findUserById(userId) {
+      const rec = usersById.get(userId);
       if (!rec) return null;
       return { user: rec.user, passwordHash: rec.passwordHash };
     },
@@ -109,6 +116,22 @@ function createMemoryRepos(): {
           session.revokedAt = new Date();
         }
       }
+    },
+
+    async updatePasswordAndRevokeOtherSessions({ userId, passwordHash, keepSessionId }) {
+      const rec = usersById.get(userId);
+      if (!rec) return false;
+      rec.passwordHash = passwordHash;
+      for (const session of sessionsByHash.values()) {
+        if (
+          session.userId === userId &&
+          session.sessionId !== keepSessionId &&
+          !session.revokedAt
+        ) {
+          session.revokedAt = new Date();
+        }
+      }
+      return true;
     },
   };
 
@@ -610,5 +633,145 @@ describe('Auth & Sync API', () => {
     expect(pushBody.state.incomeSources[0]?.weekdayOrdinals).toEqual([2, 4]);
     expect(pushBody.state.recurringCommitments[0]?.paidInstallments).toBe(2);
     expect(createDestructiveConfirmation('delete-account', 'account-bank').confirmAction).toBe(true);
+  });
+
+  it('supports POST /v1/auth/change-password and revokes other sessions', async () => {
+    const repos = createMemoryRepos();
+    const app = createApp(repos);
+
+    const unauthRes = await app.request('/v1/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        currentPassword: 'old-password-123',
+        newPassword: 'new-password-123',
+      }),
+    });
+    expect(unauthRes.status).toBe(401);
+
+    const regRes = await app.request('/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Password Changer',
+        email: 'changer@example.com',
+        password: 'old-password-123',
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const primarySession = authSessionResponseSchema.parse(await regRes.json());
+    const setCookieHeader = regRes.headers.get('set-cookie') ?? '';
+    const cookiePair = setCookieHeader.split(';')[0]!;
+
+    const secondLoginRes = await app.request('/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'changer@example.com',
+        password: 'old-password-123',
+      }),
+    });
+    expect(secondLoginRes.status).toBe(200);
+    const secondarySession = authSessionResponseSchema.parse(
+      await secondLoginRes.json(),
+    );
+
+    const wrongCurrentRes = await app.request('/v1/auth/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${primarySession.token}`,
+      },
+      body: JSON.stringify({
+        currentPassword: 'wrong-password-123',
+        newPassword: 'new-password-123',
+      }),
+    });
+    expect(wrongCurrentRes.status).toBe(401);
+
+    const shortNewRes = await app.request('/v1/auth/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${primarySession.token}`,
+      },
+      body: JSON.stringify({
+        currentPassword: 'old-password-123',
+        newPassword: 'short',
+      }),
+    });
+    expect(shortNewRes.status).toBe(400);
+
+    const samePasswordRes = await app.request('/v1/auth/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${primarySession.token}`,
+      },
+      body: JSON.stringify({
+        currentPassword: 'old-password-123',
+        newPassword: 'old-password-123',
+      }),
+    });
+    expect(samePasswordRes.status).toBe(400);
+
+    const csrfBlockedRes = await app.request('/v1/auth/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookiePair,
+      },
+      body: JSON.stringify({
+        currentPassword: 'old-password-123',
+        newPassword: 'new-password-123',
+      }),
+    });
+    expect(csrfBlockedRes.status).toBe(403);
+
+    const validChangeRes = await app.request('/v1/auth/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${primarySession.token}`,
+      },
+      body: JSON.stringify({
+        currentPassword: 'old-password-123',
+        newPassword: 'new-password-123',
+      }),
+    });
+    expect(validChangeRes.status).toBe(200);
+    expect(changePasswordResponseSchema.parse(await validChangeRes.json())).toEqual({
+      success: true,
+    });
+
+    const oldLoginRes = await app.request('/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'changer@example.com',
+        password: 'old-password-123',
+      }),
+    });
+    expect(oldLoginRes.status).toBe(401);
+
+    const newLoginRes = await app.request('/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'changer@example.com',
+        password: 'new-password-123',
+      }),
+    });
+    expect(newLoginRes.status).toBe(200);
+
+    const currentMeRes = await app.request('/v1/auth/me', {
+      headers: { Authorization: `Bearer ${primarySession.token}` },
+    });
+    expect(currentMeRes.status).toBe(200);
+
+    const revokedMeRes = await app.request('/v1/auth/me', {
+      headers: { Authorization: `Bearer ${secondarySession.token}` },
+    });
+    expect(revokedMeRes.status).toBe(401);
   });
 });

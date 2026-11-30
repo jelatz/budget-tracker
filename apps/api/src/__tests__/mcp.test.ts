@@ -42,6 +42,9 @@ function createTestHarness(options?: {
       if (!rec) return null;
       return { user: rec.user, passwordHash: rec.passwordHash };
     },
+    async findUserById() {
+      return null;
+    },
     async createUserWithSessionAndState(params) {
       const user: AuthUser = {
         id: params.userId,
@@ -91,6 +94,9 @@ function createTestHarness(options?: {
           session.revokedAt = new Date();
         }
       }
+    },
+    async updatePasswordAndRevokeOtherSessions() {
+      return false;
     },
   };
 

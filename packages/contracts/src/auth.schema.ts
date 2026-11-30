@@ -45,3 +45,25 @@ export const logoutResponseSchema = z.object({
   success: z.literal(true),
 });
 export type LogoutResponse = z.infer<typeof logoutResponseSchema>;
+
+export const changePasswordInputSchema = z
+  .object({
+    currentPassword: z
+      .string()
+      .min(6, 'Current password must be at least 6 characters long.')
+      .max(128),
+    newPassword: z
+      .string()
+      .min(8, 'New password must be at least 8 characters long.')
+      .max(128),
+  })
+  .refine((data) => data.currentPassword !== data.newPassword, {
+    message: 'New password must be different from your current password.',
+    path: ['newPassword'],
+  });
+export type ChangePasswordInput = z.infer<typeof changePasswordInputSchema>;
+
+export const changePasswordResponseSchema = z.object({
+  success: z.literal(true),
+});
+export type ChangePasswordResponse = z.infer<typeof changePasswordResponseSchema>;

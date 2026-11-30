@@ -16,16 +16,16 @@
 
 html,
 body {
-  background-color: #faf8f4;
-  color: #1c1b18;
+  background-color: #ffffff;
+  color: #0f172a;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
 html.dark,
 html.dark body {
-  background-color: #131210;
-  color: #f4f1ea;
+  background-color: #090b10;
+  color: #f8fafc;
 }
 
 @media (pointer: coarse) {

@@ -288,7 +288,7 @@ function AccountCard({ account, onEdit, onSetBalance }: AccountCardProps) {
           onPress={() => onSetBalance(account)}
           accessibilityRole="button"
           accessibilityLabel={`Set balance for ${account.name}`}
-          className="flex-1 min-h-[44px] px-3 rounded-xl bg-brand-50 dark:bg-ledger-pine-dark-soft border border-brand-200 dark:border-ledger-border-dark items-center justify-center active:opacity-80"
+          className="flex-1 min-h-[44px] px-3 rounded-xl bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-ledger-border-dark items-center justify-center active:opacity-80"
         >
           <ThemedText className="text-xs font-bold text-brand-500 dark:text-brand-400">
             Set Balance
@@ -857,7 +857,7 @@ export function AccountsScreen({ initialTab = 'ACCOUNTS' }: AccountsScreenProps 
                       accessibilityState={{ selected: isSelected }}
                       className={`min-h-[44px] px-4 py-2 rounded-full flex-row items-center gap-1.5 border ${
                         isSelected
-                          ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                          ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                           : 'bg-ledger-surface dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark'
                       }`}
                     >
@@ -1217,7 +1217,7 @@ export function AccountsScreen({ initialTab = 'ACCOUNTS' }: AccountsScreenProps 
                             accessibilityState={{ selected: isSelected }}
                             className={`min-h-[44px] px-3.5 py-2 rounded-xl border flex-row items-center gap-1.5 ${
                               isSelected
-                                ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                                ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                                 : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark'
                             }`}
                           >
@@ -1429,7 +1429,7 @@ export function AccountsScreen({ initialTab = 'ACCOUNTS' }: AccountsScreenProps 
                             accessibilityState={{ selected: paymentMode === 'FULL' }}
                             className={`flex-1 min-h-[44px] px-3 rounded-xl border items-center justify-center ${
                               paymentMode === 'FULL'
-                                ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                                ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                                 : 'bg-ledger-canvas dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark'
                             }`}
                           >
@@ -1450,7 +1450,7 @@ export function AccountsScreen({ initialTab = 'ACCOUNTS' }: AccountsScreenProps 
                             accessibilityState={{ selected: paymentMode === 'PAYDOWN' }}
                             className={`flex-1 min-h-[44px] px-3 rounded-xl border items-center justify-center ${
                               paymentMode === 'PAYDOWN'
-                                ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                                ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                                 : 'bg-ledger-canvas dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark'
                             }`}
                           >
@@ -1527,7 +1527,7 @@ export function AccountsScreen({ initialTab = 'ACCOUNTS' }: AccountsScreenProps 
                             accessibilityState={{ selected: dueScheduleMode === 'DAY' }}
                             className={`flex-1 min-h-[44px] px-3 rounded-xl border items-center justify-center ${
                               dueScheduleMode === 'DAY'
-                                ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                                ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                                 : 'bg-ledger-canvas dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark'
                             }`}
                           >
@@ -1550,7 +1550,7 @@ export function AccountsScreen({ initialTab = 'ACCOUNTS' }: AccountsScreenProps 
                             }}
                             className={`flex-1 min-h-[44px] px-3 rounded-xl border items-center justify-center ${
                               dueScheduleMode === 'WEEKDAY'
-                                ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                                ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                                 : 'bg-ledger-canvas dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark'
                             }`}
                           >
@@ -1618,7 +1618,7 @@ export function AccountsScreen({ initialTab = 'ACCOUNTS' }: AccountsScreenProps 
                                   accessibilityState={{ selected: isSelected }}
                                   className={`min-h-[44px] px-3.5 rounded-xl border items-center justify-center ${
                                     isSelected
-                                      ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                                      ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                                       : 'bg-ledger-canvas dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark'
                                   }`}
                                 >
@@ -1648,7 +1648,7 @@ export function AccountsScreen({ initialTab = 'ACCOUNTS' }: AccountsScreenProps 
                                   accessibilityState={{ selected: isSelected }}
                                   className={`min-h-[44px] px-3 rounded-xl border items-center justify-center ${
                                     isSelected
-                                      ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                                      ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                                       : 'bg-ledger-canvas dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark'
                                   }`}
                                 >
@@ -1705,7 +1705,7 @@ export function AccountsScreen({ initialTab = 'ACCOUNTS' }: AccountsScreenProps 
                             accessibilityState={{ selected: isSelected }}
                             className={`min-w-[44px] min-h-[44px] rounded-xl border items-center justify-center ${
                               isSelected
-                                ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                                ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                                 : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark'
                             }`}
                           >

@@ -1,10 +1,14 @@
 import {
   authSessionResponseSchema,
+  changePasswordInputSchema,
+  changePasswordResponseSchema,
   loginInputSchema,
   logoutResponseSchema,
   meResponseSchema,
   registerInputSchema,
   type AuthSessionResponse,
+  type ChangePasswordInput,
+  type ChangePasswordResponse,
   type LoginInput,
   type LogoutResponse,
   type MeResponse,
@@ -52,5 +56,15 @@ export async function logoutApi(
   return apiFetch('/v1/auth/logout', logoutResponseSchema, {
     method: 'POST',
     ...(tokenOverride !== undefined ? { tokenOverride } : {}),
+  });
+}
+
+export async function changePasswordApi(
+  input: ChangePasswordInput,
+): Promise<ChangePasswordResponse> {
+  const payload = changePasswordInputSchema.parse(input);
+  return apiFetch('/v1/auth/change-password', changePasswordResponseSchema, {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }

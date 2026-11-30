@@ -202,7 +202,7 @@ function HorizontalAccountCardPicker({
                 isDisabledAccount
                   ? 'bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark opacity-45'
                   : isSelected
-                    ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-2 border-brand-500 dark:border-brand-400'
+                    ? 'bg-brand-50 dark:bg-brand-950 border-2 border-brand-500 dark:border-brand-400'
                     : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark active:opacity-80'
               }`}
             >
@@ -974,7 +974,7 @@ export function TransactionFormModal({
                           accessibilityState={{ selected: isSelected }}
                           className={`min-h-[44px] px-3.5 py-2 rounded-xl border items-center justify-center ${
                             isSelected
-                              ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                              ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                               : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-75'
                           }`}
                         >
@@ -1009,7 +1009,7 @@ export function TransactionFormModal({
                       accessibilityState={{ selected: incomeSourceId === '' }}
                       className={`min-h-[44px] px-3.5 py-2 rounded-xl border items-center justify-center ${
                         incomeSourceId === ''
-                          ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                          ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                           : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-75'
                       }`}
                     >
@@ -1041,7 +1041,7 @@ export function TransactionFormModal({
                           accessibilityState={{ selected: isSelected }}
                           className={`min-h-[44px] px-3.5 py-2 rounded-xl border flex-row items-center gap-2 ${
                             isSelected
-                              ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                              ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                               : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-75'
                           }`}
                         >

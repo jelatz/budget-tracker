@@ -3,12 +3,16 @@ import '../global.css';
 import { useEffect, useState } from 'react';
 import { DarkTheme, DefaultTheme, ThemeProvider, type Theme } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import AppTabs from '@/components/app-tabs';
 import { FeedbackProvider } from '@/common/components/feedback-provider';
 import { SyncCoordinator } from '@/common/components/sync-coordinator';
+import {
+  ThemePreferenceProvider,
+  useThemePreference,
+} from '@/common/context/theme-context';
 import { Colors } from '@/constants/theme';
 import { AuthProvider } from '@/features/auth/context/auth-context';
 
@@ -42,9 +46,21 @@ const LedgerDarkTheme: Theme = {
   },
 };
 
-export default function TabLayout() {
-  const colorScheme = useColorScheme();
+function AppShell() {
+  const { resolvedScheme } = useThemePreference();
 
+  return (
+    <ThemeProvider value={resolvedScheme === 'dark' ? LedgerDarkTheme : LedgerLightTheme}>
+      <StatusBar style={resolvedScheme === 'dark' ? 'light' : 'dark'} />
+      <FeedbackProvider>
+        <SyncCoordinator />
+        <AppTabs />
+      </FeedbackProvider>
+    </ThemeProvider>
+  );
+}
+
+export default function TabLayout() {
   useEffect(() => {
     void SplashScreen.hideAsync();
   }, []);
@@ -62,15 +78,12 @@ export default function TabLayout() {
   );
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <ThemeProvider value={colorScheme === 'dark' ? LedgerDarkTheme : LedgerLightTheme}>
-          <FeedbackProvider>
-            <SyncCoordinator />
-            <AppTabs />
-          </FeedbackProvider>
-        </ThemeProvider>
-      </AuthProvider>
-    </QueryClientProvider>
+    <ThemePreferenceProvider>
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <AppShell />
+        </AuthProvider>
+      </QueryClientProvider>
+    </ThemePreferenceProvider>
   );
 }

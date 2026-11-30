@@ -206,7 +206,7 @@ export function ObligationCard({
               onPress={onAdvancePay}
               accessibilityRole="button"
               accessibilityLabel={`Advance pay ${commitment.name}`}
-              className="min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-brand-50 dark:bg-ledger-pine-dark-soft border border-brand-500 dark:border-brand-400 items-center justify-center active:opacity-80"
+              className="min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-brand-50 dark:bg-brand-950 border border-brand-500 dark:border-brand-400 items-center justify-center active:opacity-80"
             >
               <ThemedText className="text-xs font-bold text-brand-500 dark:text-brand-400">
                 Advance Pay

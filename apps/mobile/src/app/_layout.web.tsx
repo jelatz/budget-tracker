@@ -7,8 +7,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import AppTabs from '@/components/app-tabs';
 import { FeedbackProvider } from '@/common/components/feedback-provider';
 import { SyncCoordinator } from '@/common/components/sync-coordinator';
+import {
+  ThemePreferenceProvider,
+  useThemePreference,
+} from '@/common/context/theme-context';
 import { Colors } from '@/constants/theme';
-import { useColorScheme } from '@/common/hooks/use-color-scheme';
 import { useWebAutoReload } from '@/common/hooks/use-web-auto-reload';
 import { AuthProvider } from '@/features/auth/context/auth-context';
 
@@ -40,21 +43,21 @@ const LedgerDarkTheme: Theme = {
   },
 };
 
+function AppShell() {
+  const { resolvedScheme } = useThemePreference();
+
+  return (
+    <ThemeProvider value={resolvedScheme === 'dark' ? LedgerDarkTheme : LedgerLightTheme}>
+      <FeedbackProvider>
+        <SyncCoordinator />
+        <AppTabs />
+      </FeedbackProvider>
+    </ThemeProvider>
+  );
+}
+
 export default function TabLayout() {
   useWebAutoReload();
-  const colorScheme = useColorScheme();
-
-  useEffect(() => {
-    if (typeof document !== 'undefined') {
-      const mode = colorScheme === 'dark' ? 'dark' : 'light';
-      document.documentElement.style.colorScheme = mode;
-      if (mode === 'dark') {
-        document.documentElement.classList.add('dark');
-      } else {
-        document.documentElement.classList.remove('dark');
-      }
-    }
-  }, [colorScheme]);
 
   useEffect(() => {
     if (
@@ -83,15 +86,12 @@ export default function TabLayout() {
   );
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <ThemeProvider value={colorScheme === 'dark' ? LedgerDarkTheme : LedgerLightTheme}>
-          <FeedbackProvider>
-            <SyncCoordinator />
-            <AppTabs />
-          </FeedbackProvider>
-        </ThemeProvider>
-      </AuthProvider>
-    </QueryClientProvider>
+    <ThemePreferenceProvider>
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <AppShell />
+        </AuthProvider>
+      </QueryClientProvider>
+    </ThemePreferenceProvider>
   );
 }

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   apiErrorResponseSchema,
   asyncJobRecordSchema,
+  changePasswordInputSchema,
+  changePasswordResponseSchema,
   createDestructiveConfirmation,
   healthResponseSchema,
   listTransactionsQuerySchema,
@@ -78,5 +80,42 @@ describe('shared API contracts', () => {
     expect(updateAccountRequestSchema.parse({ name: 'Checking', dueDay: 15 }).name).toBe(
       'Checking',
     );
+  });
+
+  it('validates change-password input and response schemas', () => {
+    const valid = changePasswordInputSchema.parse({
+      currentPassword: 'old-password',
+      newPassword: 'new-password-123',
+    });
+    expect(valid.currentPassword).toBe('old-password');
+    expect(valid.newPassword).toBe('new-password-123');
+
+    expect(() =>
+      changePasswordInputSchema.parse({
+        currentPassword: '12345',
+        newPassword: 'new-password-123',
+      }),
+    ).toThrow();
+
+    expect(() =>
+      changePasswordInputSchema.parse({
+        currentPassword: 'old-password',
+        newPassword: 'short',
+      }),
+    ).toThrow();
+
+    const samePasswordResult = changePasswordInputSchema.safeParse({
+      currentPassword: 'same-password-123',
+      newPassword: 'same-password-123',
+    });
+    expect(samePasswordResult.success).toBe(false);
+    if (!samePasswordResult.success) {
+      expect(samePasswordResult.error.issues[0]?.path).toEqual(['newPassword']);
+    }
+
+    expect(changePasswordResponseSchema.parse({ success: true })).toEqual({
+      success: true,
+    });
+    expect(() => changePasswordResponseSchema.parse({ success: false })).toThrow();
   });
 });

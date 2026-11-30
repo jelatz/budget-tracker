@@ -1,4 +1,5 @@
 import {
+  changePasswordInputSchema,
   loginInputSchema,
   logoutResponseSchema,
   meResponseSchema,
@@ -12,7 +13,12 @@ import {
 import type { AuthEnvVariables } from '../../core/auth/middleware';
 import { AppError } from '../../core/errors';
 import { parseJsonBody } from '../../core/validation';
-import { handleDemoLogin, handleLogin, handleRegister } from './handler';
+import {
+  handleChangePassword,
+  handleDemoLogin,
+  handleLogin,
+  handleRegister,
+} from './handler';
 import type { AuthRepository } from './repository';
 
 export function createAuthRoutes(
@@ -52,5 +58,11 @@ export function createAuthRoutes(
       await authRepo.revokeSession(session.sessionId, session.user.id);
       clearSessionCookie(c);
       return c.json(logoutResponseSchema.parse({ success: true }));
+    })
+    .post('/v1/auth/change-password', requireAuth, async (c) => {
+      const session = c.get('authSession');
+      const body = await parseJsonBody(c, changePasswordInputSchema);
+      const result = await handleChangePassword(authRepo, session, body);
+      return c.json(result);
     });
 }

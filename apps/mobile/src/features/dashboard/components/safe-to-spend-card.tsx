@@ -103,7 +103,7 @@ export function SafeToSpendCard({
           </ThemedText>
         </View>
 
-        <View className="px-3 py-1.5 rounded-full bg-brand-50 dark:bg-ledger-pine-dark-soft border border-brand-200 dark:border-ledger-border-dark">
+        <View className="px-3 py-1.5 rounded-full bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-ledger-border-dark">
           <ThemedText
             numeric
             style={TABULAR_NUMS_STYLE}

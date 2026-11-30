@@ -73,6 +73,8 @@ export function createApp(deps?: AppDependencies) {
     deps?.authRepo ?? {
       findUserByEmail: (email) =>
         createPgAuthRepository(getDb()).findUserByEmail(email),
+      findUserById: (userId) =>
+        createPgAuthRepository(getDb()).findUserById(userId),
       createUserWithSessionAndState: (params) =>
         createPgAuthRepository(getDb()).createUserWithSessionAndState(params),
       createSession: (params) =>
@@ -81,6 +83,8 @@ export function createApp(deps?: AppDependencies) {
         createPgAuthRepository(getDb()).verifySessionTokenHash(tokenHash),
       revokeSession: (sessionId, userId) =>
         createPgAuthRepository(getDb()).revokeSession(sessionId, userId),
+      updatePasswordAndRevokeOtherSessions: (params) =>
+        createPgAuthRepository(getDb()).updatePasswordAndRevokeOtherSessions(params),
     };
 
   const syncRepo: SyncRepository =
@@ -298,6 +302,7 @@ export function createApp(deps?: AppDependencies) {
     .use('/v1/auth/register', largeJsonBodyLimit)
     .use('/v1/auth/login', standardJsonBodyLimit)
     .use('/v1/auth/logout', standardJsonBodyLimit)
+    .use('/v1/auth/change-password', standardJsonBodyLimit)
     .use('/v1/accounts', standardJsonBodyLimit)
     .use('/v1/accounts/*', standardJsonBodyLimit)
     .use('/v1/transactions', standardJsonBodyLimit)

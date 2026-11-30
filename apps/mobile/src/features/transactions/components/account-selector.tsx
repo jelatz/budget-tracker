@@ -23,7 +23,7 @@ export interface AccountSelectorProps {
 
 const ACCOUNT_TAG_STYLES: Record<AccountType, { bg: string; text: string }> = {
   BANK: {
-    bg: 'bg-brand-50 dark:bg-ledger-pine-dark-soft',
+    bg: 'bg-brand-50 dark:bg-brand-950',
     text: 'text-brand-500 dark:text-brand-400',
   },
   E_WALLET: {
@@ -271,7 +271,7 @@ export function AccountSelector({
             disabled={!canSwap}
             className={`min-h-[44px] flex-row items-center gap-1.5 px-4 py-2 rounded-full border active:scale-95 ${
               canSwap
-                ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-200 dark:border-ledger-border-dark'
+                ? 'bg-brand-50 dark:bg-brand-950 border-brand-200 dark:border-ledger-border-dark'
                 : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark opacity-50'
             }`}
           >

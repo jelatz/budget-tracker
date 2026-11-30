@@ -190,7 +190,7 @@ export function IncomeSourcesPanel() {
                       onPress={() => setPaydayModalSource(pd.source)}
                       accessibilityRole="button"
                       accessibilityLabel={`Receive pay for ${pd.source.name}`}
-                      className="min-h-[44px] px-3.5 rounded-xl bg-brand-50 dark:bg-ledger-pine-dark-soft border border-brand-200 dark:border-ledger-border-dark justify-center"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-ledger-border-dark justify-center"
                     >
                       <ThemedText className="text-xs font-bold text-brand-500 dark:text-brand-400">
                         Receive Pay

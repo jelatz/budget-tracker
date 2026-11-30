@@ -549,7 +549,7 @@ export function TransactionsScreen({
                       accessibilityState={{ selected: isSelected }}
                       className={`min-h-[44px] px-3 py-2 rounded-xl border flex-row items-center gap-2 ${
                         isSelected
-                          ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                          ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                           : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-80'
                       }`}
                     >
@@ -668,7 +668,7 @@ export function TransactionsScreen({
                     )}), balance ${formatted}`}
                     className={`min-w-[155px] min-h-[44px] py-3 px-4 rounded-2xl border mr-2.5 active:opacity-80 ${
                       isSelected
-                        ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                        ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                         : 'bg-ledger-surface dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark'
                     }`}
                   >
@@ -701,7 +701,7 @@ export function TransactionsScreen({
                 onPress={() => setAccountFilter('ALL')}
                 accessibilityRole="button"
                 accessibilityLabel={`Clear account filter for ${selectedAccountName}`}
-                className="min-h-[44px] px-4 py-2 rounded-full bg-brand-50 dark:bg-ledger-pine-dark-soft border border-brand-500 dark:border-brand-400 active:opacity-80 items-center justify-center"
+                className="min-h-[44px] px-4 py-2 rounded-full bg-brand-50 dark:bg-brand-950 border border-brand-500 dark:border-brand-400 active:opacity-80 items-center justify-center"
               >
                 <ThemedText className="text-xs font-bold text-brand-700 dark:text-brand-300">
                   Account: {selectedAccountName} · Clear

@@ -54,6 +54,9 @@ function createCapabilityTestHarness(options?: { allowLocalhostCors?: boolean })
     async findUserByEmail() {
       return null;
     },
+    async findUserById() {
+      return null;
+    },
     async createUserWithSessionAndState() {
       return user;
     },
@@ -62,6 +65,9 @@ function createCapabilityTestHarness(options?: { allowLocalhostCors?: boolean })
       return { sessionId: 'sess-1', user };
     },
     async revokeSession() {},
+    async updatePasswordAndRevokeOtherSessions() {
+      return false;
+    },
   };
 
   const syncRepo: SyncRepository = {

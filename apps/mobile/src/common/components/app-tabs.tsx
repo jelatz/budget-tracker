@@ -6,7 +6,7 @@ import {
   type TabTriggerSlotProps,
   type TabListProps,
 } from 'expo-router/ui';
-import { router, Slot } from 'expo-router';
+import { router, Slot, usePathname } from 'expo-router';
 import {
   Pressable,
   ScrollView,
@@ -26,6 +26,8 @@ import { ThemedText } from './themed-text';
 export default function AppTabs() {
   const { isAuthenticated, logout } = useAuth();
   const theme = useTheme();
+  const pathname = usePathname();
+  const isSettingsActive = pathname === '/settings';
   const { width } = useWindowDimensions();
 
   const isDesktop = width >= 768;
@@ -65,6 +67,27 @@ export default function AppTabs() {
 
             <View className="flex-row items-center gap-2 shrink-0">
               <SyncStatusBadge compact />
+              <Pressable
+                onPress={() => {
+                  router.push('/settings');
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Settings"
+                accessibilityState={{ selected: isSettingsActive }}
+                className={`min-h-[44px] min-w-[44px] px-3 rounded-full items-center justify-center active:opacity-75 ${
+                  isSettingsActive
+                    ? 'bg-brand-50 dark:bg-brand-950 border border-brand-500 dark:border-brand-400'
+                    : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark'
+                }`}>
+                <ThemedText
+                  className={`text-xs font-semibold ${
+                    isSettingsActive
+                      ? 'text-brand-500 dark:text-brand-400'
+                      : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
+                  }`}>
+                  Settings
+                </ThemedText>
+              </Pressable>
               <Pressable
                 onPress={() => {
                   void handleSignOut();
@@ -174,7 +197,7 @@ export function NavTabItem({
         ])}
         className={`flex-1 min-w-0 min-h-[52px] py-1.5 px-1.5 rounded-xl flex-col items-center justify-center gap-1 ${
           focused
-            ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft'
+            ? 'bg-brand-50 dark:bg-brand-950'
             : 'active:opacity-75'
         }`}>
         <AppIcon name={icon} size={20} color={iconColor} />
@@ -210,7 +233,7 @@ export function NavTabItem({
       ])}
       className={`w-full min-h-[44px] px-3 py-2.5 rounded-xl flex-row items-center justify-start gap-2.5 ${
         focused
-          ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border border-brand-200/70 dark:border-ledger-border-dark'
+          ? 'bg-brand-50 dark:bg-brand-950 border border-brand-200/70 dark:border-ledger-border-dark'
           : 'border border-transparent hover:bg-ledger-selected/70 dark:hover:bg-ledger-selected-dark active:opacity-75'
       }`}>
       <AppIcon name={icon} size={18} color={iconColor} />
@@ -238,6 +261,8 @@ export function NavigationTabList({
 }: NavigationTabListProps) {
   const { user, logout } = useAuth();
   const theme = useTheme();
+  const pathname = usePathname();
+  const isSettingsActive = pathname === '/settings';
   const insets = useSafeAreaInsets();
   const avatarInitial = (user?.name?.[0] ?? user?.email?.[0] ?? 'U').toUpperCase();
 
@@ -290,7 +315,7 @@ export function NavigationTabList({
       className="bg-ledger-subtle dark:bg-ledger-surface-dark border-r border-ledger-border dark:border-ledger-border-dark">
       {/* Brand Header */}
       <View className="px-4 pt-5 pb-4 border-b border-ledger-border dark:border-ledger-border-dark flex-row items-center gap-2.5">
-        <View className="w-8 h-8 rounded-xl bg-brand-50 dark:bg-ledger-pine-dark-soft border border-brand-200 dark:border-ledger-border-dark items-center justify-center shrink-0">
+        <View className="w-8 h-8 rounded-xl bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-ledger-border-dark items-center justify-center shrink-0">
           <AppIcon name="wallet" size={16} color={theme.primary} />
         </View>
         <View className="flex-1 min-w-0">
@@ -322,7 +347,7 @@ export function NavigationTabList({
         </View>
 
         <View className="px-3 py-2.5 rounded-xl bg-ledger-surface dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark flex-row items-center gap-2.5">
-          <View className="w-8 h-8 rounded-full bg-brand-50 dark:bg-ledger-pine-dark-soft border border-brand-200 dark:border-ledger-border-dark items-center justify-center shrink-0">
+          <View className="w-8 h-8 rounded-full bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-ledger-border-dark items-center justify-center shrink-0">
             <ThemedText className="text-xs font-bold text-brand-500 dark:text-brand-400">
               {avatarInitial}
             </ThemedText>
@@ -340,6 +365,28 @@ export function NavigationTabList({
             </ThemedText>
           </View>
         </View>
+
+        <Pressable
+          onPress={() => {
+            router.push('/settings');
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Settings"
+          accessibilityState={{ selected: isSettingsActive }}
+          className={`w-full min-h-[44px] px-3 py-2 rounded-xl flex-row items-center justify-center active:opacity-75 ${
+            isSettingsActive
+              ? 'bg-brand-50 dark:bg-brand-950 border border-brand-500 dark:border-brand-400'
+              : 'bg-ledger-surface dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark'
+          }`}>
+          <ThemedText
+            className={`text-xs font-semibold ${
+              isSettingsActive
+                ? 'text-brand-500 dark:text-brand-400'
+                : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
+            }`}>
+            Settings
+          </ThemedText>
+        </Pressable>
 
         <Pressable
           onPress={() => {

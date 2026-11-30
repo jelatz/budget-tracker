@@ -263,7 +263,7 @@ export function LogPaydayModal({
                           accessibilityState={{ selected: isSelected }}
                           className={`min-h-[44px] px-3.5 py-2 rounded-xl border justify-center ${
                             isSelected
-                              ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                              ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                               : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-75'
                           }`}
                         >

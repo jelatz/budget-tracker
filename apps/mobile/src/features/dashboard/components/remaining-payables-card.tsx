@@ -80,7 +80,7 @@ export function RemainingPayablesCard({
 
       {/* Next Payday Row */}
       {nextPayday ? (
-        <View className="p-3.5 rounded-xl bg-brand-50 dark:bg-ledger-pine-dark-soft border border-brand-200 dark:border-ledger-border-dark flex-row flex-wrap items-center justify-between gap-3">
+        <View className="p-3.5 rounded-xl bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-ledger-border-dark flex-row flex-wrap items-center justify-between gap-3">
           <View className="flex-1 min-w-[160px] gap-0.5">
             <View className="flex-row items-center gap-2">
               <View

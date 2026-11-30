@@ -1,5 +1,5 @@
 import type { AuthUser, SyncDataState } from '@repo/contracts';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNull, ne } from 'drizzle-orm';
 import type { AuthenticatedSession } from '../../core/auth/middleware';
 import type { AppDatabase } from '../../core/db/client';
 import { sessions, users } from '../../core/db/schema';
@@ -13,6 +13,7 @@ export interface StoredUserRecord {
 
 export interface AuthRepository {
   findUserByEmail(email: string): Promise<StoredUserRecord | null>;
+  findUserById(userId: string): Promise<StoredUserRecord | null>;
   createUserWithSessionAndState(params: {
     userId: string;
     email: string;
@@ -31,6 +32,11 @@ export interface AuthRepository {
   }): Promise<void>;
   verifySessionTokenHash(tokenHash: string): Promise<AuthenticatedSession | null>;
   revokeSession(sessionId: string, userId: string): Promise<void>;
+  updatePasswordAndRevokeOtherSessions(params: {
+    userId: string;
+    passwordHash: string;
+    keepSessionId: string;
+  }): Promise<boolean>;
 }
 
 function isEmailUniqueViolation(error: unknown): boolean {
@@ -63,6 +69,34 @@ export function createPgAuthRepository(db: AppDatabase): AuthRepository {
         })
         .from(users)
         .where(eq(users.email, email));
+
+      const row = rows[0];
+      if (!row) {
+        return null;
+      }
+
+      return {
+        user: {
+          id: row.id,
+          email: row.email,
+          name: row.name,
+          createdAt: row.createdAt.toISOString(),
+        },
+        passwordHash: row.passwordHash,
+      };
+    },
+
+    async findUserById(userId) {
+      const rows = await db
+        .select({
+          id: users.id,
+          email: users.email,
+          name: users.name,
+          passwordHash: users.passwordHash,
+          createdAt: users.createdAt,
+        })
+        .from(users)
+        .where(eq(users.id, userId));
 
       const row = rows[0];
       if (!row) {
@@ -185,6 +219,38 @@ export function createPgAuthRepository(db: AppDatabase): AuthRepository {
         .update(sessions)
         .set({ revokedAt: new Date() })
         .where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId)));
+    },
+
+    async updatePasswordAndRevokeOtherSessions({
+      userId,
+      passwordHash,
+      keepSessionId,
+    }) {
+      return db.transaction(async (tx) => {
+        const now = new Date();
+        const updated = await tx
+          .update(users)
+          .set({ passwordHash, updatedAt: now })
+          .where(eq(users.id, userId))
+          .returning({ id: users.id });
+
+        if (updated.length === 0) {
+          return false;
+        }
+
+        await tx
+          .update(sessions)
+          .set({ revokedAt: now })
+          .where(
+            and(
+              eq(sessions.userId, userId),
+              ne(sessions.id, keepSessionId),
+              isNull(sessions.revokedAt),
+            ),
+          );
+
+        return true;
+      });
     },
   };
 }

@@ -379,7 +379,7 @@ export function BackupDataModal({ visible, onClose }: BackupDataModalProps) {
                           accessibilityState={{ selected }}
                           className={`flex-1 min-h-[44px] rounded-xl border items-center justify-center ${
                             selected
-                              ? 'bg-brand-50 dark:bg-ledger-pine-dark-soft border-brand-500 dark:border-brand-400'
+                              ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                               : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark'
                           }`}
                         >
