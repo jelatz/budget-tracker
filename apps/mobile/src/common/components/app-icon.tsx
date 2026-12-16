@@ -59,7 +59,8 @@ export type AppIconName =
   | 'eyeOff'
   | 'wallet'
   | 'creditCard'
-  | 'cursor';
+  | 'cursor'
+  | 'settings';
 
 const ICON_MAP: Record<
   AppIconName,
@@ -89,7 +90,7 @@ const ICON_MAP: Record<
   transfer: { ios: 'arrow.left.arrow.right', android: 'swap_horiz', web: 'swap_horiz' },
   sync: { ios: 'arrow.triangle.2.circlepath', android: 'sync', web: 'sync' },
   offline: { ios: 'icloud.slash', android: 'cloud_off', web: 'cloud_off' },
-  cloudDone: { ios: 'icloud.and.arrow.up', android: 'cloud_done', web: 'cloud_done' },
+  cloudDone: { ios: 'checkmark.icloud', android: 'cloud_done', web: 'cloud_done' },
   warning: { ios: 'exclamationmark.triangle', android: 'warning', web: 'warning' },
   error: { ios: 'exclamationmark.circle', android: 'error', web: 'error' },
   shield: { ios: 'checkmark.shield', android: 'shield', web: 'shield' },
@@ -122,6 +123,7 @@ const ICON_MAP: Record<
   wallet: { ios: 'wallet.pass', android: 'account_balance_wallet', web: 'account_balance_wallet' },
   creditCard: { ios: 'creditcard', android: 'credit_card', web: 'credit_card' },
   cursor: { ios: 'cursorarrow', android: 'arrow_selector_tool', web: 'arrow_selector_tool' },
+  settings: { ios: 'gearshape', android: 'settings', web: 'settings' },
 };
 
 export interface AppIconProps {
