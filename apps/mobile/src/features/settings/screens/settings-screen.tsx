@@ -14,6 +14,7 @@ import { BottomTabInset, WebMaxPageWidth } from '@/common/constants/theme';
 import { useRequireAuth } from '@/common/hooks/use-require-auth';
 import { useTheme } from '@/common/hooks/use-theme';
 import { ChangePasswordCard } from '../components/change-password-card';
+import { MonthlyBudgetCard } from '../components/monthly-budget-card';
 import { ThemeSelectorCard } from '../components/theme-selector-card';
 
 export function SettingsScreen() {
@@ -63,7 +64,7 @@ export function SettingsScreen() {
                   <ThemedText
                     className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary text-center"
                     numberOfLines={1}>
-                    Theme &amp; account security
+                    Budget, theme &amp; security
                   </ThemedText>
                 </View>
 
@@ -94,7 +95,7 @@ export function SettingsScreen() {
                   Settings
                 </ThemedText>
                 <ThemedText className="text-sm text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-                  Manage app appearance and account security
+                  Manage monthly budget, appearance, and account security
                 </ThemedText>
               </View>
             )}
@@ -110,6 +111,8 @@ export function SettingsScreen() {
                 {user?.email ?? ''}
               </ThemedText>
             </View>
+
+            <MonthlyBudgetCard />
 
             <ThemeSelectorCard />
 

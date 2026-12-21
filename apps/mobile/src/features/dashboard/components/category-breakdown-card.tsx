@@ -3,6 +3,7 @@ import { Pressable, View } from 'react-native';
 import {
   DEFAULT_CURRENCY,
   formatMinorUnits,
+  type BudgetSummary,
   type CategorySpendItem,
 } from '@repo/contracts';
 
@@ -10,12 +11,15 @@ import { AppIcon } from '@/common/components/app-icon';
 import { ThemedText } from '@/common/components/themed-text';
 import { TABULAR_NUMS_STYLE } from '@/common/constants/theme';
 import { useTheme } from '@/common/hooks/use-theme';
+import { getBudgetHealthTier } from '../lib/budget-input';
 
 export interface CategoryBreakdownCardProps {
   todayExpenseMinor: number;
   monthExpenseMinor: number;
   categories: readonly CategorySpendItem[];
+  budget?: BudgetSummary;
   currency?: string;
+  onEditBudget?: () => void;
   onSelectCategory?: (categoryId: string) => void;
   onViewAllSpending: () => void;
 }
@@ -24,12 +28,27 @@ export function CategoryBreakdownCard({
   todayExpenseMinor,
   monthExpenseMinor,
   categories,
+  budget,
   currency = DEFAULT_CURRENCY,
+  onEditBudget,
   onSelectCategory,
   onViewAllSpending,
 }: CategoryBreakdownCardProps) {
   const theme = useTheme();
   const topCategories = categories.slice(0, 4);
+  const budgetTier = budget ? getBudgetHealthTier(budget) : null;
+  const budgetBarClass =
+    budgetTier === 'over'
+      ? 'bg-ledger-terracotta dark:bg-ledger-terracotta-dark'
+      : budgetTier === 'caution'
+        ? 'bg-ledger-ochre dark:bg-ledger-ochre-dark'
+        : 'bg-ledger-pine dark:bg-ledger-pine-dark';
+  const budgetStatusTextClass =
+    budgetTier === 'over'
+      ? 'text-ledger-terracotta dark:text-ledger-terracotta-dark'
+      : budgetTier === 'caution'
+        ? 'text-ledger-ochre dark:text-ledger-ochre-dark'
+        : 'text-ledger-pine dark:text-ledger-pine-dark';
 
   return (
     <View className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark p-4 gap-3.5">
@@ -81,6 +100,69 @@ export function CategoryBreakdownCard({
           </ThemedText>
         </View>
       </View>
+
+      {/* Monthly Budget Progress */}
+      {budget ? (
+        <View className="p-3 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark gap-2">
+          <View className="flex-row items-center justify-between gap-2">
+            <View className="flex-1 min-w-0">
+              <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                Monthly Budget
+              </ThemedText>
+              <ThemedText
+                numeric
+                style={TABULAR_NUMS_STYLE}
+                className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark mt-0.5"
+              >
+                {formatMinorUnits(budget.spentMinor, currency)} of{' '}
+                {formatMinorUnits(budget.budgetMinor, currency)}
+              </ThemedText>
+            </View>
+
+            {onEditBudget ? (
+              <Pressable
+                onPress={onEditBudget}
+                accessibilityRole="button"
+                accessibilityLabel="Edit monthly budget"
+                hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                className="min-h-[44px] px-3 rounded-lg bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-75"
+              >
+                <ThemedText className="text-xs font-bold text-brand-500 dark:text-brand-400">
+                  Edit
+                </ThemedText>
+              </Pressable>
+            ) : null}
+          </View>
+
+          <View className="h-2 rounded-full bg-ledger-surface dark:bg-ledger-surface-dark overflow-hidden border border-ledger-border dark:border-ledger-border-dark">
+            <View
+              className={`h-full rounded-full ${budgetBarClass}`}
+              style={{
+                width: `${Math.min(100, Math.max(0, budget.utilizationPercent))}%`,
+              }}
+            />
+          </View>
+
+          <View className="flex-row items-center justify-between gap-2">
+            <ThemedText
+              numeric
+              style={TABULAR_NUMS_STYLE}
+              className={`text-xs font-bold ${budgetStatusTextClass}`}
+            >
+              {budget.isOverBudget
+                ? `${formatMinorUnits(Math.abs(budget.remainingMinor), currency)} over`
+                : `${formatMinorUnits(budget.remainingMinor, currency)} left`}
+            </ThemedText>
+            <ThemedText
+              numeric
+              style={TABULAR_NUMS_STYLE}
+              className="text-xs font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
+            >
+              {budget.utilizationPercent}%
+            </ThemedText>
+          </View>
+        </View>
+      ) : null}
 
       {/* Top Categories */}
       {topCategories.length === 0 ? (

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Tabs,
   TabList,
@@ -20,11 +20,17 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/features/auth/context/auth-context';
+import { shouldWarnBeforeSignOut } from '@/features/auth/lib/signout-guard';
 import { QuickAddTransactionFab } from '@/features/transactions/components/quick-add-transaction-fab';
+import {
+  getSyncStatusSnapshot,
+  syncNow,
+} from '@/features/transactions/sync-engine';
 import { useTheme } from '@/hooks/use-theme';
 import { AppIcon, type AppIconName } from './app-icon';
 import { SyncStatusBadge } from './sync-status-badge';
 import { ThemedText } from './themed-text';
+import { UnsyncedSignOutModal } from './unsynced-signout-modal';
 
 export default function AppTabs() {
   const { isAuthenticated, user, logout } = useAuth();
@@ -34,6 +40,11 @@ export default function AppTabs() {
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [signOutWarningCount, setSignOutWarningCount] = useState<number | null>(null);
+  const [isSyncingSignOut, setIsSyncingSignOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const signOutInFlightRef = useRef(false);
+  const pendingSignOutCheckRef = useRef(false);
 
   const isDesktop = width >= 768;
   const topNavExtraPadding = Platform.OS === 'web' && insets.top > 0 ? 14 : 0;
@@ -43,12 +54,89 @@ export default function AppTabs() {
     setMenuOpen(false);
   }, [isDesktop, pathname]);
 
-  const handleSignOut = async () => {
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setMenuOpen(false);
+      setSignOutWarningCount(null);
+      setSignOutError(null);
+      setIsSyncingSignOut(false);
+      pendingSignOutCheckRef.current = false;
+      signOutInFlightRef.current = false;
+    }
+  }, [isAuthenticated]);
+
+  const executeSignOut = async () => {
+    if (signOutInFlightRef.current) {
+      return;
+    }
+    signOutInFlightRef.current = true;
+    setSignOutWarningCount(null);
+    setSignOutError(null);
     try {
       await logout();
       router.replace('/');
     } catch (_error: unknown) {
       router.replace('/');
+    } finally {
+      signOutInFlightRef.current = false;
+    }
+  };
+
+  const evaluateSignOut = () => {
+    const snapshot = getSyncStatusSnapshot();
+    if (!shouldWarnBeforeSignOut(snapshot)) {
+      void executeSignOut();
+      return;
+    }
+    setSignOutError(null);
+    setSignOutWarningCount(snapshot.pendingCount);
+  };
+
+  const requestSignOut = (fromMenu = false) => {
+    if (fromMenu && menuOpen) {
+      if (Platform.OS === 'ios') {
+        pendingSignOutCheckRef.current = true;
+        setMenuOpen(false);
+        return;
+      }
+      setMenuOpen(false);
+      setTimeout(() => {
+        evaluateSignOut();
+      }, 0);
+      return;
+    }
+    setMenuOpen(false);
+    evaluateSignOut();
+  };
+
+  const handleSyncAndSignOut = async () => {
+    if (signOutInFlightRef.current) {
+      return;
+    }
+    signOutInFlightRef.current = true;
+    setIsSyncingSignOut(true);
+    setSignOutError(null);
+    try {
+      await syncNow();
+      const after = getSyncStatusSnapshot();
+      if (after.pendingCount === 0 && after.phase !== 'error') {
+        setSignOutWarningCount(null);
+        setSignOutError(null);
+        try {
+          await logout();
+          router.replace('/');
+        } catch (_error: unknown) {
+          router.replace('/');
+        }
+        return;
+      }
+      setSignOutWarningCount(after.pendingCount);
+      setSignOutError(
+        after.errorMessage ?? 'Still offline — could not upload pending changes.',
+      );
+    } finally {
+      setIsSyncingSignOut(false);
+      signOutInFlightRef.current = false;
     }
   };
 
@@ -114,6 +202,12 @@ export default function AppTabs() {
           visible={menuOpen}
           transparent
           animationType="fade"
+          onDismiss={() => {
+            if (pendingSignOutCheckRef.current) {
+              pendingSignOutCheckRef.current = false;
+              evaluateSignOut();
+            }
+          }}
           onRequestClose={() => {
             setMenuOpen(false);
           }}>
@@ -208,10 +302,7 @@ export default function AppTabs() {
                   </Pressable>
 
                   <Pressable
-                    onPress={() => {
-                      setMenuOpen(false);
-                      void handleSignOut();
-                    }}
+                    onPress={() => requestSignOut(true)}
                     accessibilityRole="button"
                     accessibilityLabel="Sign Out"
                     className="min-h-[44px] px-3 py-2.5 rounded-xl flex-row items-center gap-3 hover:bg-ledger-terracotta-soft dark:hover:bg-ledger-terracotta-dark-soft active:opacity-75">
@@ -235,7 +326,10 @@ export default function AppTabs() {
           flexDirection: isDesktop ? 'row' : 'column-reverse',
         }}>
         <TabList asChild>
-          <NavigationTabList isDesktop={isDesktop}>
+          <NavigationTabList
+            isDesktop={isDesktop}
+            onRequestSignOut={() => requestSignOut(false)}
+          >
             <TabTrigger name="dashboard" href="/dashboard" asChild>
               <NavTabItem
                 label="Home"
@@ -281,6 +375,25 @@ export default function AppTabs() {
       </Tabs>
 
       <QuickAddTransactionFab hidden={isSettingsActive} />
+
+      <UnsyncedSignOutModal
+        visible={signOutWarningCount !== null}
+        pendingCount={signOutWarningCount ?? 0}
+        isSyncing={isSyncingSignOut}
+        errorMessage={signOutError}
+        onSyncAndSignOut={() => {
+          void handleSyncAndSignOut();
+        }}
+        onDiscardAndSignOut={() => {
+          void executeSignOut();
+        }}
+        onCancel={() => {
+          if (!isSyncingSignOut) {
+            setSignOutWarningCount(null);
+            setSignOutError(null);
+          }
+        }}
+      />
     </View>
   );
 }
@@ -385,29 +498,22 @@ export function NavTabItem({
 
 type NavigationTabListProps = TabListProps & {
   isDesktop: boolean;
+  onRequestSignOut: () => void;
 };
 
 export function NavigationTabList({
   style,
   children,
   isDesktop,
+  onRequestSignOut,
   ...restProps
 }: NavigationTabListProps) {
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
   const theme = useTheme();
   const pathname = usePathname();
   const isSettingsActive = pathname === '/settings';
   const insets = useSafeAreaInsets();
   const avatarInitial = (user?.name?.[0] ?? user?.email?.[0] ?? 'U').toUpperCase();
-
-  const handleSignOut = async () => {
-    try {
-      await logout();
-      router.replace('/');
-    } catch (_error: unknown) {
-      router.replace('/');
-    }
-  };
 
   if (!isDesktop) {
     return (
@@ -530,9 +636,7 @@ export function NavigationTabList({
         </Pressable>
 
         <Pressable
-          onPress={() => {
-            void handleSignOut();
-          }}
+          onPress={onRequestSignOut}
           accessibilityRole="button"
           accessibilityLabel="Sign Out"
           className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-ledger-border dark:border-ledger-border-dark bg-ledger-surface dark:bg-ledger-subtle-dark flex-row items-center justify-center gap-2 active:opacity-75">

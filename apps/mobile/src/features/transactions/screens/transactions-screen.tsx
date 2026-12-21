@@ -128,10 +128,13 @@ export function TransactionsScreen({
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
 
   const accountsQuery = useAccounts();
-  const accounts = accountsQuery.data ?? [];
+  const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
   const { categories } = useAllCategories();
   const transactionsQuery = useTransactions();
-  const transactions = transactionsQuery.data ?? [];
+  const transactions = useMemo(
+    () => transactionsQuery.data ?? [],
+    [transactionsQuery.data],
+  );
 
   const deleteTransactionMutation = useDeleteTransaction();
 

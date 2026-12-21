@@ -365,10 +365,19 @@ export function AccountsScreen({ initialTab = 'ACCOUNTS' }: AccountsScreenProps 
     setActiveTab(initialTab);
   }, [initialTab]);
 
-  const accounts = accountsQuery.data ?? [];
-  const incomeSources = incomeSourcesQuery.data ?? [];
-  const transactions = transactionsQuery.data ?? [];
-  const recurringCommitments = commitmentsQuery.data ?? [];
+  const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
+  const incomeSources = useMemo(
+    () => incomeSourcesQuery.data ?? [],
+    [incomeSourcesQuery.data],
+  );
+  const transactions = useMemo(
+    () => transactionsQuery.data ?? [],
+    [transactionsQuery.data],
+  );
+  const recurringCommitments = useMemo(
+    () => commitmentsQuery.data ?? [],
+    [commitmentsQuery.data],
+  );
 
   const liquidCashAccounts = useMemo(
     () => accounts.filter((a) => isLiquidCashAccountType(a.accountType)),

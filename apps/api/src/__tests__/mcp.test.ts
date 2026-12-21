@@ -7,8 +7,9 @@ import {
   type SyncDataState,
   type Transaction,
 } from '@repo/contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app';
+import { executeMcpTool } from '../capabilities/mcp/tools';
 import type { AuthRepository } from '../capabilities/auth/repository';
 import type { SyncRepository } from '../capabilities/sync/repository';
 import type { TransactionsRepository } from '../capabilities/transactions/repository';
@@ -688,6 +689,7 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
       'get_budget_context',
       'log_transaction',
       'list_recent_transactions',
+      'get_spending_summary',
       'delete_transaction',
       'pay_obligation',
       'unpay_obligation',
@@ -779,6 +781,40 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
     };
     expect(recentJson.result.structuredContent.count).toBe(1);
 
+    // Unconfirmed delete_transaction previews impact without mutating balances
+    const delPreviewRes = await callMcp({
+      jsonrpc: '2.0',
+      id: 70,
+      method: 'tools/call',
+      params: {
+        name: 'delete_transaction',
+        arguments: {
+          transactionId: log1Json.result.structuredContent.transaction.id,
+        },
+      },
+    });
+    const delPreviewJson = (await delPreviewRes.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          needsConfirmation?: boolean;
+          requiresConfirm?: boolean;
+          preview?: { id: string; amountMinor: number };
+        };
+      };
+    };
+    expect(delPreviewJson.result.isError).toBe(true);
+    expect(delPreviewJson.result.structuredContent.needsConfirmation).toBe(true);
+    expect(delPreviewJson.result.structuredContent.requiresConfirm).toBe(true);
+    expect(delPreviewJson.result.structuredContent.preview?.id).toBe(
+      log1Json.result.structuredContent.transaction.id,
+    );
+    expect(
+      usersById
+        .get('user-mcp-1')!
+        .state.accounts.find((a) => a.id === 'acc-maribank-cc')!.balanceMinor,
+    ).toBe(-35050);
+
     const delRes = await callMcp({
       jsonrpc: '2.0',
       id: 7,
@@ -787,6 +823,7 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
         name: 'delete_transaction',
         arguments: {
           transactionId: log1Json.result.structuredContent.transaction.id,
+          confirm: true,
         },
       },
     });
@@ -816,13 +853,36 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
     expect(payJson.result.structuredContent.obligation.paidInstallments).toBe(2);
     expect(payJson.result.structuredContent.obligation.lastPaidPeriod).toBe('2026-11');
 
+    // Unconfirmed unpay_obligation returns preview without undoing payment
+    const unpayPreviewRes = await callMcp({
+      jsonrpc: '2.0',
+      id: 90,
+      method: 'tools/call',
+      params: {
+        name: 'unpay_obligation',
+        arguments: { obligation: 'JBL Partybox' },
+      },
+    });
+    const unpayPreviewJson = (await unpayPreviewRes.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          needsConfirmation?: boolean;
+          preview?: { name: string; lastPaidPeriod: string | null };
+        };
+      };
+    };
+    expect(unpayPreviewJson.result.isError).toBe(true);
+    expect(unpayPreviewJson.result.structuredContent.needsConfirmation).toBe(true);
+    expect(unpayPreviewJson.result.structuredContent.preview?.name).toBe('JBL Partybox');
+
     const unpayRes = await callMcp({
       jsonrpc: '2.0',
       id: 9,
       method: 'tools/call',
       params: {
         name: 'unpay_obligation',
-        arguments: { obligation: 'JBL Partybox' },
+        arguments: { obligation: 'JBL Partybox', confirm: true },
       },
     });
     const unpayJson = (await unpayRes.json()) as {
@@ -875,7 +935,7 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
       method: 'tools/call',
       params: {
         name: 'unpay_obligation',
-        arguments: { obligation: 'JBL Partybox' },
+        arguments: { obligation: 'JBL Partybox', confirm: true },
       },
     });
     const undoAdvJson = (await undoAdvRes.json()) as {
@@ -1203,13 +1263,36 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
     );
     expect(payCardJson.result.structuredContent.creditCard.isPaidAhead).toBe(true);
 
+    // Unconfirmed unpay_credit_card returns preview without reverting payment
+    const unpayCardPreviewRes = await callMcp({
+      jsonrpc: '2.0',
+      id: 950,
+      method: 'tools/call',
+      params: {
+        name: 'unpay_credit_card',
+        arguments: { card: 'Maribank CC' },
+      },
+    });
+    const unpayCardPreviewJson = (await unpayCardPreviewRes.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: {
+          needsConfirmation?: boolean;
+          preview?: { name: string; paidThroughPeriod: string | null };
+        };
+      };
+    };
+    expect(unpayCardPreviewJson.result.isError).toBe(true);
+    expect(unpayCardPreviewJson.result.structuredContent.needsConfirmation).toBe(true);
+    expect(unpayCardPreviewJson.result.structuredContent.preview?.name).toBe('Maribank CC');
+
     const unpayCardRes = await callMcp({
       jsonrpc: '2.0',
       id: 95,
       method: 'tools/call',
       params: {
         name: 'unpay_credit_card',
-        arguments: { card: 'Maribank CC' },
+        arguments: { card: 'Maribank CC', confirm: true },
       },
     });
     const unpayCardJson = (await unpayCardRes.json()) as {
@@ -1663,6 +1746,7 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
     expect(filteredListJson.result.tools.map((t) => t.name)).toEqual([
       'get_budget_context',
       'list_recent_transactions',
+      'get_spending_summary',
     ]);
 
     // Read tool succeeds, write tools fail with insufficient_scope
@@ -2332,5 +2416,224 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
     expect(replayedRefreshRes.status).toBe(400);
     expect(revokedPrefixes.length).toBe(1);
     expect(sessions.get(atHash)?.revokedAt).not.toBeNull();
+  });
+
+  it('computes get_spending_summary accurately and blocks write-only access and unconfirmed destructive leaks', async () => {
+    const state = createInitialSyncDataState();
+    state.accounts = [
+      {
+        id: 'acc-cash',
+        name: 'Cash Wallet',
+        accountType: 'CASH',
+        icon: 'wallet',
+        color: '#10b981',
+        currency: 'PHP',
+        balanceMinor: 500_000,
+      },
+      {
+        id: 'acc-card',
+        name: 'Secret Card',
+        accountType: 'CREDIT_CARD',
+        icon: 'creditCard',
+        color: '#ef4444',
+        currency: 'PHP',
+        balanceMinor: -120_000,
+        paidThroughPeriod: '2026-11',
+      },
+    ];
+    state.categories = [
+      {
+        id: 'cat-food',
+        name: 'Food',
+        type: 'EXPENSE',
+        icon: '🍔',
+        color: '#ef4444',
+        usageCount: 0,
+        defaultOrder: 0,
+        isCustom: false,
+      },
+      {
+        id: 'cat-salary',
+        name: 'Salary',
+        type: 'INCOME',
+        icon: '💼',
+        color: '#10b981',
+        usageCount: 0,
+        defaultOrder: 1,
+        isCustom: false,
+      },
+    ];
+    state.smartDefaults = {
+      ...state.smartDefaults,
+      monthlyBudgetMinor: 100_000,
+    };
+    state.transactions = [
+      {
+        id: 'tx-nov-1',
+        type: 'EXPENSE',
+        amountMinor: 40_000,
+        currency: 'PHP',
+        accountId: 'acc-cash',
+        categoryId: 'cat-food',
+        merchant: 'Jollibee',
+        occurredAt: '2026-11-10T12:00:00.000Z',
+        createdAt: '2026-11-10T12:00:00.000Z',
+      },
+      {
+        id: 'tx-nov-2',
+        type: 'EXPENSE',
+        amountMinor: 80_000,
+        currency: 'PHP',
+        accountId: 'acc-card',
+        categoryId: 'cat-food',
+        merchant: 'jollibee',
+        occurredAt: '2026-11-20T12:00:00.000Z',
+        createdAt: '2026-11-20T12:00:00.000Z',
+      },
+      {
+        id: 'tx-nov-inc',
+        type: 'INCOME',
+        amountMinor: 300_000,
+        currency: 'PHP',
+        accountId: 'acc-cash',
+        categoryId: 'cat-salary',
+        merchant: 'Employer',
+        occurredAt: '2026-11-15T12:00:00.000Z',
+        createdAt: '2026-11-15T12:00:00.000Z',
+      },
+      {
+        id: 'tx-oct-1',
+        type: 'EXPENSE',
+        amountMinor: 25_000,
+        currency: 'PHP',
+        accountId: 'acc-cash',
+        categoryId: 'cat-food',
+        merchant: 'Cafe',
+        occurredAt: '2026-10-05T12:00:00.000Z',
+        createdAt: '2026-10-05T12:00:00.000Z',
+      },
+    ];
+
+    const syncRepo = {
+      pullState: vi.fn(async () => ({ revision: 3, state })),
+      pushMutations: vi.fn(),
+    } as unknown as SyncRepository;
+    const transactionsRepo = {
+      deleteTransactionById: vi.fn(),
+    } as unknown as TransactionsRepository;
+    const fixedNow = () => new Date('2026-11-27T12:00:00.000Z');
+
+    // Default current month summary (2026-11)
+    const novRes = await executeMcpTool(
+      'get_spending_summary',
+      {},
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:read'], now: fixedNow },
+    );
+    expect(novRes.isError).toBeUndefined();
+    const nov = novRes.structuredContent as {
+      period: string;
+      totals: { expenseMinor: number; incomeMinor: number; netCashflowMinor: number; expenseCount: number };
+      monthlyBudget: { budgetMinor: number; remainingMinor: number; isOverBudget: boolean; utilizationPercent: number };
+      byCategory: Array<{ name: string; amountMinor: number; percentage: number }>;
+      byAccount: Array<{ name: string; amountMinor: number }>;
+      topMerchants: Array<{ merchant: string; amountMinor: number; transactionCount: number }>;
+    };
+    expect(nov.period).toBe('2026-11');
+    expect(nov.totals.expenseMinor).toBe(120_000);
+    expect(nov.totals.incomeMinor).toBe(300_000);
+    expect(nov.totals.netCashflowMinor).toBe(180_000);
+    expect(nov.totals.expenseCount).toBe(2);
+    expect(nov.monthlyBudget).toMatchObject({
+      budgetMinor: 100_000,
+      remainingMinor: -20_000,
+      isOverBudget: true,
+      utilizationPercent: 120,
+    });
+    expect(nov.byCategory).toHaveLength(1);
+    expect(nov.byCategory[0]?.amountMinor).toBe(120_000);
+    expect(nov.topMerchants).toHaveLength(1);
+    expect(nov.topMerchants[0]?.amountMinor).toBe(120_000);
+    expect(nov.topMerchants[0]?.transactionCount).toBe(2);
+
+    // Explicit period (2026-10)
+    const octRes = await executeMcpTool(
+      'get_spending_summary',
+      { period: '2026-10' },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:read'], now: fixedNow },
+    );
+    expect((octRes.structuredContent as { totals: { expenseMinor: number } }).totals.expenseMinor).toBe(25_000);
+
+    // Custom date range + account filter (omits monthlyBudget)
+    const rangeRes = await executeMcpTool(
+      'get_spending_summary',
+      { from: '2026-10-01', to: '2026-11-12', account: 'Cash Wallet' },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:read'], now: fixedNow },
+    );
+    const range = rangeRes.structuredContent as {
+      totals: { expenseMinor: number };
+      monthlyBudget?: unknown;
+      accountFilter: string;
+    };
+    expect(range.totals.expenseMinor).toBe(65_000);
+    expect(range.accountFilter).toBe('Cash Wallet');
+    expect(range.monthlyBudget).toBeUndefined();
+
+    // Only `to` provided returns from: null (no synthetic 0000-01-01)
+    const toOnlyRes = await executeMcpTool(
+      'get_spending_summary',
+      { to: '2026-10-31' },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:read'], now: fixedNow },
+    );
+    expect((toOnlyRes.structuredContent as { from: string | null }).from).toBeNull();
+    expect((toOnlyRes.structuredContent as { totals: { expenseMinor: number } }).totals.expenseMinor).toBe(25_000);
+
+    // Non-boolean confirm reports invalidFields: ['confirm']
+    const badConfirmRes = await executeMcpTool(
+      'delete_transaction',
+      { transactionId: 'tx-nov-1', confirm: 'yes' },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:read', 'budget:write'], now: fixedNow },
+    );
+    expect(badConfirmRes.isError).toBe(true);
+    expect(badConfirmRes.structuredContent?.invalidFields).toEqual(['confirm']);
+
+    // Invalid range rejected
+    const badRangeRes = await executeMcpTool(
+      'get_spending_summary',
+      { from: '2026-11-20', to: '2026-11-01' },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:read'], now: fixedNow },
+    );
+    expect(badRangeRes.isError).toBe(true);
+
+    // Write-only token is denied get_spending_summary
+    const writeOnlySummary = await executeMcpTool(
+      'get_spending_summary',
+      {},
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:write'], now: fixedNow },
+    );
+    expect(writeOnlySummary.isError).toBe(true);
+    expect(writeOnlySummary.structuredContent?.code).toBe('insufficient_scope');
+
+    // Write-only token unconfirmed destructive calls return needsConfirmation WITHOUT querying state or leaking existence
+    vi.mocked(syncRepo.pullState).mockClear();
+    for (const [toolName, toolArgs] of [
+      ['delete_transaction', { transactionId: 'tx-nov-1' }],
+      ['unpay_obligation', { obligation: 'Secret Rent' }],
+      ['unpay_credit_card', { card: 'Secret Card' }],
+    ] as const) {
+      const res = await executeMcpTool(toolName, toolArgs, {
+        userId: 'u-1',
+        syncRepo,
+        transactionsRepo,
+        scopes: ['budget:write'],
+        now: fixedNow,
+      });
+      expect(res.isError).toBe(true);
+      expect(res.structuredContent?.needsConfirmation).toBe(true);
+      expect(res.structuredContent?.preview).toBeUndefined();
+      expect(res.content[0]?.text ?? '').not.toContain('Jollibee');
+      expect(res.content[0]?.text ?? '').not.toContain('400.00');
+    }
+    expect(syncRepo.pullState).not.toHaveBeenCalled();
+    expect(transactionsRepo.deleteTransactionById).not.toHaveBeenCalled();
   });
 });

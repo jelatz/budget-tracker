@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -122,9 +122,18 @@ export function ObligationFormModal({
 
   const upsertMutation = useUpsertRecurringCommitment();
 
-  const creditCardAccounts = accounts.filter((a) => a.accountType === 'CREDIT_CARD');
-  const liquidAccounts = accounts.filter((a) => a.accountType !== 'CREDIT_CARD');
-  const expenseCategories = categories.filter((c) => c.type === 'EXPENSE');
+  const creditCardAccounts = useMemo(
+    () => accounts.filter((a) => a.accountType === 'CREDIT_CARD'),
+    [accounts],
+  );
+  const liquidAccounts = useMemo(
+    () => accounts.filter((a) => a.accountType !== 'CREDIT_CARD'),
+    [accounts],
+  );
+  const expenseCategories = useMemo(
+    () => categories.filter((c) => c.type === 'EXPENSE'),
+    [categories],
+  );
 
   const [kind, setKind] = useState<CommitmentKind>(initialKind);
   const [frequency, setFrequency] = useState<CommitmentFrequency>(
@@ -202,7 +211,16 @@ export function ObligationFormModal({
       setNotes('');
     }
     setFormError(null);
-  }, [visible, editingCommitment, initialKind, initialAccountId, accounts, categories]);
+  }, [
+    visible,
+    editingCommitment,
+    initialKind,
+    initialAccountId,
+    accounts,
+    creditCardAccounts,
+    liquidAccounts,
+    expenseCategories,
+  ]);
 
   const handleSelectKind = (nextKind: CommitmentKind) => {
     setKind(nextKind);

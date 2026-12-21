@@ -38,6 +38,7 @@ import {
 } from '@/features/transactions/hooks/use-transactions';
 
 import { CategoryBreakdownCard } from '../components/category-breakdown-card';
+import { MonthlyBudgetModal } from '../components/monthly-budget-modal';
 import { RemainingPayablesCard } from '../components/remaining-payables-card';
 import { SafeToSpendCard } from '../components/safe-to-spend-card';
 
@@ -48,6 +49,7 @@ export function DashboardScreen() {
   const insets = useSafeAreaInsets();
 
   const [quickExpenseOpen, setQuickExpenseOpen] = useState(false);
+  const [budgetModalOpen, setBudgetModalOpen] = useState(false);
   const [payingPayday, setPayingPayday] = useState<UpcomingPayday | null>(null);
   const [payingObligation, setPayingObligation] =
     useState<RecurringCommitment | null>(null);
@@ -189,7 +191,9 @@ export function DashboardScreen() {
               todayExpenseMinor={metrics.todayExpenseMinor}
               monthExpenseMinor={metrics.expenseMinor}
               categories={metrics.categoryBreakdown}
+              budget={metrics.budget}
               currency={currency}
+              onEditBudget={() => setBudgetModalOpen(true)}
               onSelectCategory={(categoryId) =>
                 router.push({
                   pathname: '/transactions',
@@ -280,6 +284,14 @@ export function DashboardScreen() {
           accounts={accounts}
           onClose={() => setPayingObligation(null)}
           onPaid={showSuccess}
+        />
+
+        <MonthlyBudgetModal
+          visible={budgetModalOpen}
+          currentBudgetMinor={metrics.budget.budgetMinor}
+          currency={currency}
+          onClose={() => setBudgetModalOpen(false)}
+          onSaved={showSuccess}
         />
       </SafeAreaView>
     </ThemedView>

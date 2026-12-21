@@ -396,7 +396,7 @@ writeJson(path.join(vercelOutputDir, 'config.json'), {
     },
     {
       src: '^/(?:|[^/.]+(?:\\.html)?)$',
-      headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' },
+      headers: { 'Cache-Control': 'no-cache, must-revalidate' },
       continue: true,
     },
     {
