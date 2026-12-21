@@ -23,7 +23,7 @@ import type { AuthRepository } from './repository';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Precomputed valid scrypt format string used solely to equalize login timing on unknown emails.
-const DUMMY_PASSWORD_HASH =
+export const DUMMY_PASSWORD_HASH =
   'scrypt$00000000000000000000000000000000$' + '0'.repeat(128);
 
 function buildSessionExpiry(): Date {

@@ -110,6 +110,42 @@ function createMemoryRepos(): {
       };
     },
 
+    async consumeSessionTokenHash(tokenHash) {
+      const session = sessionsByHash.get(tokenHash);
+      if (!session || session.revokedAt || session.expiresAt <= new Date()) {
+        return null;
+      }
+      session.revokedAt = new Date();
+      const userRec = usersById.get(session.userId);
+      if (!userRec) return null;
+      return {
+        sessionId: session.sessionId,
+        user: userRec.user,
+      };
+    },
+
+    async findSessionOwnerByTokenHash(tokenHash) {
+      const session = sessionsByHash.get(tokenHash);
+      if (!session) return null;
+      return {
+        sessionId: session.sessionId,
+        userId: session.userId,
+        revokedAt: session.revokedAt ?? null,
+      };
+    },
+
+    async revokeSessionsByIdPrefix(userId, sessionIdPrefix) {
+      for (const session of sessionsByHash.values()) {
+        if (
+          session.userId === userId &&
+          session.sessionId.startsWith(sessionIdPrefix) &&
+          !session.revokedAt
+        ) {
+          session.revokedAt = new Date();
+        }
+      }
+    },
+
     async revokeSession(sessionId, userId) {
       for (const session of sessionsByHash.values()) {
         if (session.sessionId === sessionId && session.userId === userId) {

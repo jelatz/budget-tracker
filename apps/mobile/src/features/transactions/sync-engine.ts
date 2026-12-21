@@ -12,6 +12,7 @@ import { useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import { ApiClientError, apiFetch } from '@/common/lib/api-client';
 import { getItemSync, removeItemSync, setItemSync } from '@/common/lib/kv-storage';
+import { createRandomId } from '@/common/lib/random-id';
 import { getAuthToken, isCookieAuthMode } from '@/common/lib/token-storage';
 
 const CLOUD_CACHE_PREFIX = 'budget_tracker_v4_cloud:';
@@ -180,7 +181,7 @@ export function getCurrentSyncState(): SyncDataState {
 }
 
 export function createSyncOpId(): string {
-  return `op-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  return createRandomId('op');
 }
 
 export function scheduleSync(delayMs = 150): void {

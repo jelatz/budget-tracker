@@ -16,6 +16,8 @@ import { createAuthRoutes } from './capabilities/auth/routes';
 import { createHealthRoutes } from './capabilities/health/routes';
 import {
   createMcpOAuthRoutes,
+  defaultPreviousSigningSecret,
+  defaultSigningSecret,
   type McpStaticOAuthClient,
 } from './capabilities/mcp/oauth';
 import { createMcpRoutes } from './capabilities/mcp/routes';
@@ -56,7 +58,10 @@ export interface AppDependencies {
   allowLocalhostCors?: boolean;
   disableRateLimit?: boolean;
   mcpOAuthSecret?: string;
+  mcpOAuthPreviousSecret?: string;
   mcpStaticClient?: McpStaticOAuthClient;
+  publicApiOrigin?: string;
+  now?: () => Date;
 }
 
 export function createApp(deps?: AppDependencies) {
@@ -81,6 +86,15 @@ export function createApp(deps?: AppDependencies) {
         createPgAuthRepository(getDb()).createSession(params),
       verifySessionTokenHash: (tokenHash) =>
         createPgAuthRepository(getDb()).verifySessionTokenHash(tokenHash),
+      consumeSessionTokenHash: (tokenHash) =>
+        createPgAuthRepository(getDb()).consumeSessionTokenHash(tokenHash),
+      findSessionOwnerByTokenHash: (tokenHash) =>
+        createPgAuthRepository(getDb()).findSessionOwnerByTokenHash(tokenHash),
+      revokeSessionsByIdPrefix: (userId, sessionIdPrefix) =>
+        createPgAuthRepository(getDb()).revokeSessionsByIdPrefix(
+          userId,
+          sessionIdPrefix,
+        ),
       revokeSession: (sessionId, userId) =>
         createPgAuthRepository(getDb()).revokeSession(sessionId, userId),
       updatePasswordAndRevokeOtherSessions: (params) =>
@@ -253,6 +267,11 @@ export function createApp(deps?: AppDependencies) {
       c.header('Cache-Control', 'private, no-store');
       c.header('Pragma', 'no-cache');
     })
+    .use('/mcp', async (c, next) => {
+      await next();
+      c.header('Cache-Control', 'private, no-store');
+      c.header('Pragma', 'no-cache');
+    })
     .use(
       '/health',
       createRateLimitMiddleware({
@@ -352,8 +371,15 @@ export function createApp(deps?: AppDependencies) {
         ...(deps?.mcpOAuthSecret
           ? { getSigningSecret: () => deps.mcpOAuthSecret! }
           : {}),
+        ...(deps?.mcpOAuthSecret !== undefined ||
+        deps?.mcpOAuthPreviousSecret !== undefined
+          ? { getPreviousSigningSecret: () => deps?.mcpOAuthPreviousSecret }
+          : {}),
         ...(deps?.mcpStaticClient
           ? { getStaticClient: () => deps.mcpStaticClient }
+          : {}),
+        ...(deps?.publicApiOrigin
+          ? { getPublicOrigin: () => deps.publicApiOrigin }
           : {}),
       }),
     )
@@ -364,6 +390,21 @@ export function createApp(deps?: AppDependencies) {
           authRepo.verifySessionTokenHash(tokenHash),
         transactionsRepo,
         syncRepo,
+        getSigningSecrets: () => {
+          const primary = deps?.mcpOAuthSecret ?? defaultSigningSecret();
+          const previous =
+            deps?.mcpOAuthSecret !== undefined ||
+            deps?.mcpOAuthPreviousSecret !== undefined
+              ? deps?.mcpOAuthPreviousSecret
+              : defaultPreviousSigningSecret();
+          return previous && previous !== primary
+            ? [primary, previous]
+            : [primary];
+        },
+        ...(deps?.publicApiOrigin
+          ? { getPublicOrigin: () => deps.publicApiOrigin }
+          : {}),
+        ...(deps?.now ? { now: deps.now } : {}),
       }),
     );
 

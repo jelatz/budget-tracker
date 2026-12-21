@@ -101,12 +101,16 @@ export function BackupDataModal({ visible, onClose }: BackupDataModalProps) {
   };
 
   const handlePickJsonFile = async () => {
-    const picked = await pickTextFile('.json,application/json');
-    if (!picked) return;
-    setJsonInput(picked.content);
-    setValidatedBackup(null);
-    setErrorMsg(null);
-    showSuccess(`Loaded ${picked.name}`);
+    try {
+      const picked = await pickTextFile('.json,application/json');
+      if (!picked) return;
+      setJsonInput(picked.content);
+      setValidatedBackup(null);
+      setErrorMsg(null);
+      showSuccess(`Loaded ${picked.name}`);
+    } catch (error: unknown) {
+      setErrorMsg(getUserErrorMessage(error, 'Failed to read backup file.'));
+    }
   };
 
   const handleValidateJson = () => {

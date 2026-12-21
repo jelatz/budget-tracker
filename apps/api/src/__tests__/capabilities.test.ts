@@ -19,7 +19,10 @@ import {
 import { hc } from 'hono/client';
 import { describe, expect, it } from 'vitest';
 import { createApp, type AppType } from '../app';
-import type { AccountsRepository } from '../capabilities/accounts/repository';
+import {
+  createPgAccountsRepository,
+  type AccountsRepository,
+} from '../capabilities/accounts/repository';
 import type { AuthRepository } from '../capabilities/auth/repository';
 import type { SyncRepository } from '../capabilities/sync/repository';
 import {
@@ -34,6 +37,7 @@ import type { AppDatabase } from '../core/db/client';
 import {
   accounts as accountsTable,
   categories as categoriesTable,
+  recurringCommitments as recurringCommitmentsTable,
   transactions as transactionsTable,
 } from '../core/db/schema';
 import { AppError } from '../core/errors';
@@ -64,6 +68,13 @@ function createCapabilityTestHarness(options?: { allowLocalhostCors?: boolean })
     async verifySessionTokenHash() {
       return { sessionId: 'sess-1', user };
     },
+    async consumeSessionTokenHash() {
+      return { sessionId: 'sess-1', user };
+    },
+    async findSessionOwnerByTokenHash() {
+      return { sessionId: 'sess-1', userId: user.id, revokedAt: null };
+    },
+    async revokeSessionsByIdPrefix() {},
     async revokeSession() {},
     async updatePasswordAndRevokeOtherSessions() {
       return false;
@@ -492,6 +503,52 @@ describe('Railway Hono API capabilities & production guardrails', () => {
           sortOrder: 0,
         },
       ],
+      [
+        {
+          userId: 'user-1',
+          id: 'rc-helper',
+          name: 'Helper',
+          kind: 'BILL',
+          amountMinor: cipher.encrypt(200000, {
+            userId: 'user-1',
+            table: 'recurring_commitments',
+            rowId: 'rc-helper',
+            column: 'amount_minor',
+          }),
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          categoryId: 'cat-dues',
+          frequency: 'BIWEEKLY',
+          dueDay: 12,
+          dueLabel: null,
+          nextDueDate: '2026-12-12',
+          previousNextDueDate: null,
+          isAutoPaid: false,
+          isActive: true,
+          totalInstallments: null,
+          paidInstallments: 0,
+          lastPaidPeriod: null,
+          previousLastPaidPeriod: null,
+          lastPaidCycles: null,
+          lastPaidTransactionId: null,
+          advanceCreditMinor: cipher.encrypt(1500, {
+            userId: 'user-1',
+            table: 'recurring_commitments',
+            rowId: 'rc-helper',
+            column: 'advance_credit_minor',
+          }),
+          previousAdvanceCreditMinor: null,
+          lastAdvanceTransactionId: 'tx-1',
+          lastAdvanceAmountMinor: cipher.encrypt(1000, {
+            userId: 'user-1',
+            table: 'recurring_commitments',
+            rowId: 'rc-helper',
+            column: 'last_advance_amount_minor',
+          }),
+          notes: null,
+          sortOrder: 0,
+        },
+      ],
     ];
 
     const makeChain = (rows: unknown[]) => {
@@ -557,6 +614,20 @@ describe('Railway Hono API capabilities & production guardrails', () => {
         column: 'balance_minor',
       }),
     ).toBe(5000);
+    expect(updatedTables).toContain(categoriesTable);
+    const deleteCommitmentUpdate = updatedPayloads.find(
+      (entry) => entry.table === recurringCommitmentsTable,
+    );
+    expect(deleteCommitmentUpdate).toBeDefined();
+    expect(deleteCommitmentUpdate?.payload.lastAdvanceTransactionId).toBeNull();
+    expect(
+      cipher.decrypt(String(deleteCommitmentUpdate?.payload.advanceCreditMinor), {
+        userId: 'user-1',
+        table: 'recurring_commitments',
+        rowId: 'rc-helper',
+        column: 'advance_credit_minor',
+      }),
+    ).toBe(500);
 
     updatedTables.length = 0;
     updatedPayloads.length = 0;
@@ -570,5 +641,169 @@ describe('Railway Hono API capabilities & production guardrails', () => {
     expect(cleared.revision).toBe(5);
     expect(updatedTables).toContain(accountsTable);
     expect(updatedTables).toContain(categoriesTable);
+    expect(updatedTables).toContain(recurringCommitmentsTable);
+    const clearAccountUpdate = updatedPayloads.find(
+      (entry) => entry.table === accountsTable,
+    );
+    expect(clearAccountUpdate?.payload.paidThroughPeriod).toBeNull();
+    expect(clearAccountUpdate?.payload.lastPaymentTransactionId).toBeNull();
+    const clearCommitmentUpdate = updatedPayloads.find(
+      (entry) => entry.table === recurringCommitmentsTable,
+    );
+    expect(clearCommitmentUpdate?.payload.paidInstallments).toBe(0);
+    expect(clearCommitmentUpdate?.payload.lastPaidPeriod).toBeNull();
+    expect(clearCommitmentUpdate?.payload.advanceCreditMinor).toBeNull();
+  });
+
+  it('createPgAccountsRepository rejects deleting an account with linked records', async () => {
+    const cipher = createMoneyCipher({
+      primaryKey: Buffer.from('0123456789abcdef'.repeat(4), 'hex'),
+    });
+    const mockSelectQueue: unknown[][] = [
+      [{ stateRevision: 2 }],
+      [{ id: 'account-bank' }, { id: 'account-cash' }],
+      [{ id: 'tx-1', type: 'EXPENSE' }],
+      [{ id: 'rc-1', name: 'Rent' }],
+      [],
+    ];
+    const makeChain = (rows: unknown[]) => {
+      const chain: Record<string, unknown> = {
+        from: () => chain,
+        where: () => chain,
+        orderBy: () => chain,
+        limit: () => chain,
+        for: () => Promise.resolve(rows),
+        then: (resolve: (val: unknown[]) => void) => Promise.resolve(rows).then(resolve),
+      };
+      return chain;
+    };
+    const mockTx = {
+      select: () => makeChain(mockSelectQueue.shift() ?? []),
+      delete: () => {
+        throw new Error('delete must not be called when linked records exist');
+      },
+    };
+    const mockDb = {
+      transaction: async <T>(fn: (tx: typeof mockTx) => Promise<T>) => fn(mockTx),
+    } as unknown as AppDatabase;
+
+    const accountsRepo = createPgAccountsRepository(mockDb, cipher);
+    await expect(
+      accountsRepo.deleteAccountById('user-1', 'account-bank'),
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+  });
+
+  it('createPgTransactionsRepository rejects deleting card installment payments and obligation payments', async () => {
+    const cipher = createMoneyCipher({
+      primaryKey: Buffer.from('0123456789abcdef'.repeat(4), 'hex'),
+    });
+    const now = new Date('2026-11-27T12:00:00.000Z');
+    const makeChain = (rows: unknown[]) => {
+      const chain: Record<string, unknown> = {
+        from: () => chain,
+        where: () => chain,
+        orderBy: () => chain,
+        limit: () => chain,
+        for: () => Promise.resolve(rows),
+        then: (resolve: (val: unknown[]) => void) => Promise.resolve(rows).then(resolve),
+      };
+      return chain;
+    };
+    const baseTxRow = {
+      userId: 'user-1',
+      id: 'tx-pay',
+      type: 'TRANSFER',
+      amountMinor: cipher.encrypt(10000, {
+        userId: 'user-1',
+        table: 'transactions',
+        rowId: 'tx-pay',
+        column: 'amount_minor',
+      }),
+      currency: DEFAULT_CURRENCY,
+      accountId: 'account-bank',
+      toAccountId: 'account-cc',
+      categoryId: null,
+      incomeSourceId: null,
+      commitmentId: null,
+      merchant: 'Card Payment',
+      note: null,
+      occurredAt: now,
+      createdAt: now,
+      sortOrder: 0,
+    };
+
+    // Case 1: credit card bill payment with recorded installment prefix
+    const cardQueue: unknown[][] = [
+      [{ stateRevision: 3 }],
+      [baseTxRow],
+      [
+        {
+          userId: 'user-1',
+          id: 'account-cc',
+          accountType: 'CREDIT_CARD',
+          balanceMinor: cipher.encrypt(-50000, {
+            userId: 'user-1',
+            table: 'accounts',
+            rowId: 'account-cc',
+            column: 'balance_minor',
+          }),
+          lastPaymentTransactionId: 'tx-pay',
+          lastPaymentInstallmentTxPrefix: 'inst-prefix-1',
+        },
+      ],
+    ];
+    const cardRepo = createPgTransactionsRepository(
+      {
+        transaction: async <T>(fn: (tx: unknown) => Promise<T>) =>
+          fn({
+            select: () => makeChain(cardQueue.shift() ?? []),
+            update: () => {
+              throw new Error('update must not be called on CONFLICT');
+            },
+            delete: () => {
+              throw new Error('delete must not be called on CONFLICT');
+            },
+          }),
+      } as unknown as AppDatabase,
+      cipher,
+    );
+    await expect(
+      cardRepo.deleteTransactionById('user-1', 'tx-pay'),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    // Case 2: obligation lastPaidTransactionId
+    const obligationQueue: unknown[][] = [
+      [{ stateRevision: 3 }],
+      [baseTxRow],
+      [],
+      [
+        {
+          userId: 'user-1',
+          id: 'rc-rent',
+          lastPaidTransactionId: 'tx-pay',
+          lastAdvanceTransactionId: null,
+        },
+      ],
+    ];
+    const obligationRepo = createPgTransactionsRepository(
+      {
+        transaction: async <T>(fn: (tx: unknown) => Promise<T>) =>
+          fn({
+            select: () => makeChain(obligationQueue.shift() ?? []),
+            update: () => {
+              throw new Error('update must not be called on CONFLICT');
+            },
+            delete: () => {
+              throw new Error('delete must not be called on CONFLICT');
+            },
+          }),
+      } as unknown as AppDatabase,
+      cipher,
+    );
+    await expect(
+      obligationRepo.deleteTransactionById('user-1', 'tx-pay'),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
   });
 });

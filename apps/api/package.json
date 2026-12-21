@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && node build.mjs",
     "start": "node --max-old-space-size=96 dist/index.js",
     "typecheck": "tsc --noEmit",
-    "lint": "tsc --noEmit",
+    "lint": "eslint src",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",

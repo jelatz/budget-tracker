@@ -54,6 +54,25 @@ const envSchema = z.object({
   ALLOW_UNAUTHENTICATED_DEMO: booleanStringSchema,
   MCP_OAUTH_CLIENT_ID: z.string().trim().min(1).optional(),
   MCP_OAUTH_CLIENT_SECRET: z.string().trim().min(1).optional(),
+  MCP_OAUTH_ALLOWED_REDIRECT_URIS: z.string().default(''),
+  MCP_OAUTH_SIGNING_SECRET: z.string().trim().min(32).optional(),
+  MCP_OAUTH_SIGNING_SECRET_PREVIOUS: z.string().trim().min(32).optional(),
+  PUBLIC_API_ORIGIN: z
+    .string()
+    .trim()
+    .url()
+    .refine((value) => {
+      try {
+        const parsed = new URL(value);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return false;
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }, 'PUBLIC_API_ORIGIN must use http:// or https://')
+    .optional(),
 });
 
 export type ApiEnv = z.infer<typeof envSchema>;
@@ -68,6 +87,10 @@ export function getEnv(): ApiEnv {
   const previousKeyRaw = process.env.DATA_ENCRYPTION_KEY_PREVIOUS?.trim();
   const mcpClientIdRaw = process.env.MCP_OAUTH_CLIENT_ID?.trim();
   const mcpClientSecretRaw = process.env.MCP_OAUTH_CLIENT_SECRET?.trim();
+  const mcpSigningSecretRaw = process.env.MCP_OAUTH_SIGNING_SECRET?.trim();
+  const mcpSigningSecretPrevRaw =
+    process.env.MCP_OAUTH_SIGNING_SECRET_PREVIOUS?.trim();
+  const publicApiOriginRaw = process.env.PUBLIC_API_ORIGIN?.trim();
   const parsed = envSchema.safeParse({
     NODE_ENV: process.env.NODE_ENV ?? 'development',
     HOST: process.env.HOST ?? '0.0.0.0',
@@ -82,12 +105,26 @@ export function getEnv(): ApiEnv {
     ALLOW_UNAUTHENTICATED_DEMO: process.env.ALLOW_UNAUTHENTICATED_DEMO ?? 'false',
     MCP_OAUTH_CLIENT_ID: mcpClientIdRaw || undefined,
     MCP_OAUTH_CLIENT_SECRET: mcpClientSecretRaw || undefined,
+    MCP_OAUTH_ALLOWED_REDIRECT_URIS:
+      process.env.MCP_OAUTH_ALLOWED_REDIRECT_URIS ?? '',
+    MCP_OAUTH_SIGNING_SECRET: mcpSigningSecretRaw || undefined,
+    MCP_OAUTH_SIGNING_SECRET_PREVIOUS: mcpSigningSecretPrevRaw || undefined,
+    PUBLIC_API_ORIGIN: publicApiOriginRaw || undefined,
   });
   if (!parsed.success) {
     const details = parsed.error.issues
       .map((issue) => `${issue.path.join('.') || 'env'}: ${issue.message}`)
       .join('; ');
     throw new Error(`Invalid API environment configuration: ${details}`);
+  }
+  if (
+    parsed.data.NODE_ENV === 'production' &&
+    parsed.data.PUBLIC_API_ORIGIN &&
+    !parsed.data.PUBLIC_API_ORIGIN.startsWith('https://')
+  ) {
+    throw new Error(
+      'Invalid API environment configuration: PUBLIC_API_ORIGIN must use https:// in production.',
+    );
   }
   cachedEnv = parsed.data;
   return cachedEnv;
@@ -134,6 +171,16 @@ export function isLocalDevOrigin(origin: string): boolean {
   return /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+$/i.test(
     origin.trim().replace(/\/+$/, ''),
   );
+}
+
+export function parseMcpAllowedRedirectUris(
+  raw: string | undefined = process.env.MCP_OAUTH_ALLOWED_REDIRECT_URIS,
+): string[] {
+  const entries = (raw ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  return Array.from(new Set(entries));
 }
 
 export function parseAllowedCorsOrigins(

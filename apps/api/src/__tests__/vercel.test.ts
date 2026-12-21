@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { resolvePublicOrigin } from '../capabilities/mcp/oauth';
 import {
   getEnv,
   getVercelDeploymentOrigins,
   isLocalDevOrigin,
   parseAllowedCorsOrigins,
+  parseMcpAllowedRedirectUris,
   resetEnvCache,
 } from '../core/env';
 import { resetVercelHandlerCache, restoreVercelRequestUrl } from '../vercel';
@@ -151,6 +153,87 @@ describe('Vercel adapter helpers', () => {
       process.env.DATA_ENCRYPTION_KEY = 'too-short-secret';
       resetEnvCache();
       expect(() => getEnv()).toThrow(/DATA_ENCRYPTION_KEY/);
+    });
+
+    it('parses MCP OAuth redirect URIs, signing secret, and public API origin', () => {
+      process.env.DATABASE_URL = 'postgresql://localhost:5432/test';
+      process.env.DATA_ENCRYPTION_KEY = '0123456789abcdef'.repeat(4);
+      process.env.MCP_OAUTH_ALLOWED_REDIRECT_URIS =
+        ' https://gemini.google.com/callback , https://gemini.google.com/callback , https://app.example.com/cb ';
+      process.env.MCP_OAUTH_SIGNING_SECRET = 'mcp-signing-secret-0123456789abcdef';
+      process.env.MCP_OAUTH_SIGNING_SECRET_PREVIOUS =
+        'mcp-signing-prev-0123456789abcdef';
+      process.env.PUBLIC_API_ORIGIN = 'https://budget.example.com';
+      resetEnvCache();
+
+      const env = getEnv();
+      expect(parseMcpAllowedRedirectUris(env.MCP_OAUTH_ALLOWED_REDIRECT_URIS)).toEqual([
+        'https://gemini.google.com/callback',
+        'https://app.example.com/cb',
+      ]);
+      expect(env.MCP_OAUTH_SIGNING_SECRET).toBe(
+        'mcp-signing-secret-0123456789abcdef',
+      );
+      expect(env.MCP_OAUTH_SIGNING_SECRET_PREVIOUS).toBe(
+        'mcp-signing-prev-0123456789abcdef',
+      );
+      expect(env.PUBLIC_API_ORIGIN).toBe('https://budget.example.com');
+
+      process.env.PUBLIC_API_ORIGIN = 'javascript:alert(1)';
+      resetEnvCache();
+      expect(() => getEnv()).toThrow(/PUBLIC_API_ORIGIN/);
+
+      process.env.NODE_ENV = 'production';
+      process.env.PUBLIC_API_ORIGIN = 'http://budget.example.com';
+      resetEnvCache();
+      expect(() => getEnv()).toThrow(/https:\/\//);
+    });
+
+    it('ignores spoofed forwarded headers in production resolvePublicOrigin', () => {
+      const makeCtx = (url: string, headers: Record<string, string>) => ({
+        req: {
+          url,
+          header: (name: string) => headers[name.toLowerCase()],
+        },
+      });
+
+      process.env.NODE_ENV = 'production';
+      delete process.env.PUBLIC_API_ORIGIN;
+      delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+      delete process.env.VERCEL_URL;
+
+      const spoofed = {
+        'x-forwarded-host': 'evil.example.com',
+        'x-forwarded-proto': 'http',
+        host: 'evil.example.com',
+      };
+
+      expect(() =>
+        resolvePublicOrigin(
+          makeCtx('https://budget.internal.example/oauth/token', spoofed),
+        ),
+      ).toThrow(/PUBLIC_API_ORIGIN/);
+
+      process.env.VERCEL_PROJECT_PRODUCTION_URL = 'budget-prod.vercel.app';
+      expect(
+        resolvePublicOrigin(
+          makeCtx('https://budget.internal.example/oauth/token', spoofed),
+        ),
+      ).toBe('https://budget-prod.vercel.app');
+
+      process.env.PUBLIC_API_ORIGIN = 'https://api.budget.example';
+      expect(
+        resolvePublicOrigin(
+          makeCtx('https://budget.internal.example/oauth/token', spoofed),
+        ),
+      ).toBe('https://api.budget.example');
+
+      process.env.PUBLIC_API_ORIGIN = 'http://api.budget.example';
+      expect(() =>
+        resolvePublicOrigin(
+          makeCtx('https://budget.internal.example/oauth/token', spoofed),
+        ),
+      ).toThrow(/https:\/\//);
     });
   });
 });

@@ -3,7 +3,7 @@ import { AppError } from '../../core/errors';
 import { logError } from '../../core/logger';
 import {
   executeMcpTool,
-  MCP_TOOL_DEFINITIONS,
+  filterMcpToolsByScopes,
   type McpToolDependencies,
 } from './tools';
 
@@ -132,7 +132,7 @@ export async function handleMcpRpcMessage(
           jsonrpc: '2.0',
           id,
           result: {
-            tools: MCP_TOOL_DEFINITIONS,
+            tools: filterMcpToolsByScopes(deps.scopes),
           },
         };
 

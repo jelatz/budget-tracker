@@ -35,7 +35,7 @@ export function RemainingPayablesCard({
   nextPaydayDate,
   dueCards,
   dueObligations,
-  currency = DEFAULT_CURRENCY,
+  currency: _currency = DEFAULT_CURRENCY,
   onReceivePayday,
   onSetupPaydays,
   onPayCard,

@@ -1,4 +1,4 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,14 +12,39 @@ const apiDir = path.join(rootDir, 'apps', 'api');
 const apiDistDir = path.join(apiDir, 'dist');
 const mobileDistDir = path.join(rootDir, 'apps', 'mobile', 'dist');
 
-function run(command, cwd = rootDir, extraEnv = {}) {
-  execSync(command, {
+const FRONTEND_ENV_ALLOWLIST = [
+  'PATH',
+  'HOME',
+  'USER',
+  'SHELL',
+  'TMPDIR',
+  'TERM',
+  'CI',
+  'NODE_ENV',
+  'FORCE_COLOR',
+];
+
+function buildFrontendEnv(extraEnv = {}) {
+  const safeEnv = {};
+  for (const key of FRONTEND_ENV_ALLOWLIST) {
+    if (process.env[key] !== undefined) {
+      safeEnv[key] = process.env[key];
+    }
+  }
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.startsWith('EXPO_PUBLIC_') && value !== undefined) {
+      safeEnv[key] = value;
+    }
+  }
+  return { ...safeEnv, ...extraEnv };
+}
+
+function runPnpm(args, cwd = rootDir, env = process.env) {
+  execFileSync('pnpm', args, {
     cwd,
     stdio: 'inherit',
-    env: {
-      ...process.env,
-      ...extraEnv,
-    },
+    shell: false,
+    env,
   });
 }
 
@@ -92,15 +117,19 @@ fs.mkdirSync(staticOutputDir, { recursive: true });
 fs.mkdirSync(funcDir, { recursive: true });
 
 // 2. Build @repo/api (produces apps/api/dist/index.js & apps/api/dist/vercel.mjs)
-run('pnpm --filter @repo/api build');
+runPnpm(['--filter', '@repo/api', 'build']);
 
 // 3. Export @repo/mobile static web bundle (produces apps/mobile/dist)
-run('pnpm --filter @repo/mobile exec npx expo export --platform web', rootDir, {
-  EXPO_PUBLIC_BUILD_ID: buildId,
-  ...(process.env.EXPO_PUBLIC_API_URL === undefined
-    ? { EXPO_PUBLIC_API_URL: '' }
-    : {}),
-});
+runPnpm(
+  ['--filter', '@repo/mobile', 'exec', 'npx', 'expo', 'export', '--platform', 'web'],
+  rootDir,
+  buildFrontendEnv({
+    EXPO_PUBLIC_BUILD_ID: buildId,
+    ...(process.env.EXPO_PUBLIC_API_URL === undefined
+      ? { EXPO_PUBLIC_API_URL: '' }
+      : {}),
+  }),
+);
 
 // 4. Copy static frontend assets into .vercel/output/static and write version manifest
 if (!fs.existsSync(mobileDistDir)) {

@@ -98,6 +98,7 @@ function processMoneyField(
   return encrypted;
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const TABLE_SPECS: readonly TableMigrationSpec<any>[] = [
   {
     tableName: 'user_settings',

@@ -1,4 +1,4 @@
-import { formatMinorUnits, MAX_SAFE_MONEY_MINOR } from './money';
+import { assertSafeMoneyMinor, formatMinorUnits } from './money';
 import { incomeSourceSchema } from './income-plan.schema';
 import {
   advanceNextDueDateByCycles,
@@ -34,11 +34,6 @@ function formatUtcPeriodMonth(date: Date): string {
   const year = date.getUTCFullYear();
   const month = String(date.getUTCMonth() + 1).padStart(2, '0');
   return `${year}-${month}`;
-}
-
-function clampMinor(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.max(-MAX_SAFE_MONEY_MINOR, Math.min(MAX_SAFE_MONEY_MINOR, Math.trunc(value)));
 }
 
 function truncateText(text: string, maxLen: number): string {
@@ -82,27 +77,27 @@ function applyTransactionToAccounts(
       if (account.id === tx.accountId) {
         return {
           ...account,
-          balanceMinor: clampMinor(account.balanceMinor - direction * tx.amountMinor),
+          balanceMinor: assertSafeMoneyMinor(account.balanceMinor - direction * tx.amountMinor),
         };
       }
     } else if (tx.type === 'INCOME') {
       if (account.id === tx.accountId) {
         return {
           ...account,
-          balanceMinor: clampMinor(account.balanceMinor + direction * tx.amountMinor),
+          balanceMinor: assertSafeMoneyMinor(account.balanceMinor + direction * tx.amountMinor),
         };
       }
     } else if (tx.type === 'TRANSFER') {
       if (account.id === tx.accountId) {
         return {
           ...account,
-          balanceMinor: clampMinor(account.balanceMinor - direction * tx.amountMinor),
+          balanceMinor: assertSafeMoneyMinor(account.balanceMinor - direction * tx.amountMinor),
         };
       }
       if (tx.toAccountId && account.id === tx.toAccountId) {
         return {
           ...account,
-          balanceMinor: clampMinor(account.balanceMinor + direction * tx.amountMinor),
+          balanceMinor: assertSafeMoneyMinor(account.balanceMinor + direction * tx.amountMinor),
         };
       }
     }
@@ -619,7 +614,7 @@ export function applySyncMutation(
       }
       const updated = accountSchema.parse({
         ...existing,
-        balanceMinor: clampMinor(mutation.balanceMinor),
+        balanceMinor: assertSafeMoneyMinor(mutation.balanceMinor),
       });
       return {
         ...state,
@@ -792,8 +787,33 @@ export function applySyncMutation(
       return {
         ...state,
         transactions: [],
-        accounts: state.accounts.map((a) => ({ ...a, balanceMinor: 0 })),
+        accounts: state.accounts.map(
+          ({
+            paidThroughPeriod: _ptp,
+            previousPaidThroughPeriod: _pptp,
+            lastPaymentTransactionId: _lptid,
+            lastPaymentInstallmentTxPrefix: _lpip,
+            ...account
+          }) => ({ ...account, balanceMinor: 0 }),
+        ),
         categories: state.categories.map((c) => ({ ...c, usageCount: 0 })),
+        recurringCommitments: state.recurringCommitments.map(
+          ({
+            previousNextDueDate: _pndd,
+            lastPaidPeriod: _lpp,
+            previousLastPaidPeriod: _plpp,
+            lastPaidCycles: _lpc,
+            lastPaidTransactionId: _lptid,
+            previousAdvanceCreditMinor: _pacm,
+            lastAdvanceTransactionId: _latid,
+            lastAdvanceAmountMinor: _laam,
+            ...commitment
+          }) => ({
+            ...commitment,
+            paidInstallments: 0,
+            advanceCreditMinor: 0,
+          }),
+        ),
       };
     }
 
@@ -915,7 +935,10 @@ export function applySyncMutation(
         commitment.kind,
         targetAccount.accountType,
       );
-      const grossMinor = clampMinor(commitment.amountMinor * effectiveCycles);
+      const grossMinor = assertSafeMoneyMinor(
+        commitment.amountMinor * effectiveCycles,
+        'Commitment payment total exceeds maximum supported limit.',
+      );
       const appliedAdvanceMinor = Math.min(
         commitment.advanceCreditMinor ?? 0,
         Math.max(0, Math.trunc(mutation.advanceAppliedMinor ?? 0)),
@@ -1036,8 +1059,9 @@ export function applySyncMutation(
       const stateAfterTx = addTransactionToState(state, tx);
       const updatedCommitment = recurringCommitmentSchema.parse({
         ...commitment,
-        advanceCreditMinor: clampMinor(
+        advanceCreditMinor: assertSafeMoneyMinor(
           (commitment.advanceCreditMinor ?? 0) + mutation.amountMinor,
+          'Advance credit exceeds maximum supported limit.',
         ),
         lastAdvanceTransactionId: tx.id,
         lastAdvanceAmountMinor: mutation.amountMinor,
@@ -1150,7 +1174,10 @@ export function applySyncMutation(
           continue;
         }
         processedAnyInstallment = true;
-        const instAmountMinor = clampMinor(inst.amountMinor * effectiveCycles);
+        const instAmountMinor = assertSafeMoneyMinor(
+          inst.amountMinor * effectiveCycles,
+          'Installment payment total exceeds maximum supported limit.',
+        );
         const instTx = transactionSchema.parse({
           id: instTxId,
           type: 'EXPENSE',

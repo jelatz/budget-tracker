@@ -24,11 +24,31 @@ import { z } from 'zod';
 import { AppError } from '../../core/errors';
 import type { SyncRepository } from '../sync/repository';
 import type { TransactionsRepository } from '../transactions/repository';
+import type { McpScope } from './oauth';
+
+const READ_ONLY_MCP_TOOLS = new Set([
+  'get_budget_context',
+  'list_recent_transactions',
+]);
 
 export interface McpToolDependencies {
   userId: string;
   transactionsRepo: TransactionsRepository;
   syncRepo: SyncRepository;
+  scopes: readonly McpScope[];
+  now?: () => Date;
+}
+
+export function getRequiredMcpToolScope(toolName: string): McpScope {
+  return READ_ONLY_MCP_TOOLS.has(toolName) ? 'budget:read' : 'budget:write';
+}
+
+export function filterMcpToolsByScopes(
+  scopes: readonly McpScope[],
+): McpToolDefinition[] {
+  return MCP_TOOL_DEFINITIONS.filter((def) =>
+    scopes.includes(getRequiredMcpToolScope(def.name)),
+  );
 }
 
 export interface McpToolDefinition {
@@ -441,9 +461,9 @@ function decimalAmountToMinorUnits(amount: number): number | null {
 
 function resolveDateInput(
   rawInput?: string,
+  now = new Date(),
 ): { iso: string; periodMonth: string } | null {
   if (!rawInput || rawInput.trim().length === 0) {
-    const now = new Date();
     return {
       iso: now.toISOString(),
       periodMonth: formatCalendarDateString(now).slice(0, 7),
@@ -474,6 +494,7 @@ function resolveNamedItem<T extends { id: string; name: string }>(
   items: readonly T[],
   query: string,
   label: string,
+  canRead = true,
 ): { item: T } | { error: string; candidates: string[] } {
   const trimmed = query.trim();
   const byId = items.find((i) => i.id === trimmed);
@@ -487,6 +508,12 @@ function resolveNamedItem<T extends { id: string; name: string }>(
     return { item: exactMatches[0] };
   }
   if (exactMatches.length > 1) {
+    if (!canRead) {
+      return {
+        error: `Multiple ${label}s match "${trimmed}". Please specify by ID or exact name.`,
+        candidates: [],
+      };
+    }
     return {
       error: `Multiple ${label}s match "${trimmed}": ${exactMatches.map((m) => m.name).join(', ')}.`,
       candidates: exactMatches.map((m) => m.name),
@@ -500,12 +527,24 @@ function resolveNamedItem<T extends { id: string; name: string }>(
     return { item: partialMatches[0] };
   }
   if (partialMatches.length > 1) {
+    if (!canRead) {
+      return {
+        error: `Ambiguous ${label} "${trimmed}". Please specify by ID or exact name.`,
+        candidates: [],
+      };
+    }
     return {
       error: `Ambiguous ${label} "${trimmed}". Matches: ${partialMatches.map((m) => m.name).join(', ')}.`,
       candidates: partialMatches.map((m) => m.name),
     };
   }
 
+  if (!canRead) {
+    return {
+      error: `${label} "${trimmed}" not found.`,
+      candidates: [],
+    };
+  }
   return {
     error: `${label} "${trimmed}" not found. Available ${label}s: ${items.map((i) => i.name).join(', ')}.`,
     candidates: items.map((i) => i.name),
@@ -641,11 +680,24 @@ export async function executeMcpTool(
   deps: McpToolDependencies,
 ): Promise<McpToolCallResult> {
   const args = rawArgs ?? {};
+  const getNow = deps.now ?? (() => new Date());
+
+  const requiredScope = getRequiredMcpToolScope(toolName);
+  if (!deps.scopes.includes(requiredScope)) {
+    return toolError(
+      `Insufficient OAuth scope: "${requiredScope}" is required for ${toolName}.`,
+      {
+        code: 'insufficient_scope',
+        requiredScope,
+      },
+    );
+  }
+  const canRead = deps.scopes.includes('budget:read');
 
   switch (toolName) {
     case 'get_budget_context': {
       const { revision, state } = await requireUserState(deps.syncRepo, deps.userId);
-      const now = new Date();
+      const now = getNow();
       const nextPaydayDate = getNextPaydayHorizonDate({
         sources: state.incomeSources,
         transactions: state.transactions,
@@ -726,6 +778,16 @@ export async function executeMcpTool(
       }
 
       if (missingFields.length > 0) {
+        if (!canRead) {
+          return toolError(
+            `Missing required field(s): ${missingFields.join(', ')}. Ask the user to provide them instead of guessing.`,
+            {
+              needsUserInput: true,
+              missingFields,
+              promptForUser: `Please ask the user for: ${missingFields.join(', ')}. Do not guess or fill defaults.`,
+            },
+          );
+        }
         const { state } = await requireUserState(deps.syncRepo, deps.userId);
         const includeAccounts =
           missingFields.includes('account') || missingFields.includes('toAccount');
@@ -786,7 +848,7 @@ export async function executeMcpTool(
         );
       }
 
-      const resolvedDate = resolveDateInput(input.occurredAt);
+      const resolvedDate = resolveDateInput(input.occurredAt, getNow());
       if (!resolvedDate) {
         return toolError(
           'Invalid occurredAt date. Use ISO-8601 or YYYY-MM-DD format.',
@@ -794,12 +856,17 @@ export async function executeMcpTool(
       }
 
       const { state } = await requireUserState(deps.syncRepo, deps.userId);
-      const sourceMatch = resolveNamedItem(state.accounts, input.account, 'account');
+      const sourceMatch = resolveNamedItem(
+        state.accounts,
+        input.account,
+        'account',
+        canRead,
+      );
       if ('error' in sourceMatch) {
         return toolError(sourceMatch.error, {
           needsUserInput: true,
           promptForUser: 'Ask the user which account they want to use.',
-          availableAccounts: sourceMatch.candidates,
+          ...(canRead ? { availableAccounts: sourceMatch.candidates } : {}),
         });
       }
       const sourceAccount = sourceMatch.item;
@@ -813,19 +880,22 @@ export async function executeMcpTool(
             needsUserInput: true,
             missingFields: ['toAccount'],
             promptForUser: 'Ask the user which destination account to transfer to.',
-            availableAccounts: state.accounts.map((a) => a.name),
+            ...(canRead
+              ? { availableAccounts: state.accounts.map((a) => a.name) }
+              : {}),
           });
         }
         const destMatch = resolveNamedItem(
           state.accounts,
           input.toAccount,
           'destination account',
+          canRead,
         );
         if ('error' in destMatch) {
           return toolError(destMatch.error, {
             needsUserInput: true,
             promptForUser: 'Ask the user to clarify the destination account.',
-            availableAccounts: destMatch.candidates,
+            ...(canRead ? { availableAccounts: destMatch.candidates } : {}),
           });
         }
         toAccount = destMatch.item;
@@ -835,9 +905,13 @@ export async function executeMcpTool(
             {
               needsUserInput: true,
               promptForUser: 'Ask the user for a different destination account.',
-              availableAccounts: state.accounts
-                .filter((a) => a.id !== sourceAccount.id)
-                .map((a) => a.name),
+              ...(canRead
+                ? {
+                    availableAccounts: state.accounts
+                      .filter((a) => a.id !== sourceAccount.id)
+                      .map((a) => a.name),
+                  }
+                : {}),
             },
           );
         }
@@ -852,12 +926,18 @@ export async function executeMcpTool(
         );
         if (!input.category) {
           return toolError(
-            `Category is required for ${input.type}. Available categories: ${eligibleCategories.map((c) => c.name).join(', ')}.`,
+            canRead
+              ? `Category is required for ${input.type}. Available categories: ${eligibleCategories.map((c) => c.name).join(', ')}.`
+              : `Category is required for ${input.type}.`,
             {
               needsUserInput: true,
               missingFields: ['category'],
               promptForUser: `Ask the user which ${input.type.toLowerCase()} category to use.`,
-              availableCategories: eligibleCategories.map((c) => c.name),
+              ...(canRead
+                ? {
+                    availableCategories: eligibleCategories.map((c) => c.name),
+                  }
+                : {}),
             },
           );
         }
@@ -865,12 +945,13 @@ export async function executeMcpTool(
           eligibleCategories,
           input.category,
           `${input.type.toLowerCase()} category`,
+          canRead,
         );
         if ('error' in catMatch) {
           return toolError(catMatch.error, {
             needsUserInput: true,
             promptForUser: `Ask the user which ${input.type.toLowerCase()} category to use.`,
-            availableCategories: catMatch.candidates,
+            ...(canRead ? { availableCategories: catMatch.candidates } : {}),
           });
         }
         categoryId = catMatch.item.id;
@@ -909,7 +990,7 @@ export async function executeMcpTool(
         ...(input.merchant ? { merchant: input.merchant } : {}),
         ...(input.note ? { note: input.note } : {}),
         occurredAt: resolvedDate.iso,
-        createdAt: new Date().toISOString(),
+        createdAt: getNow().toISOString(),
       });
 
       const created = await deps.transactionsRepo.createTransaction(deps.userId, tx);
@@ -939,7 +1020,12 @@ export async function executeMcpTool(
 
       let filterAccountId: string | undefined;
       if (input.account) {
-        const accMatch = resolveNamedItem(state.accounts, input.account, 'account');
+        const accMatch = resolveNamedItem(
+          state.accounts,
+          input.account,
+          'account',
+          canRead,
+        );
         if ('error' in accMatch) {
           return toolError(accMatch.error, { availableAccounts: accMatch.candidates });
         }
@@ -1050,8 +1136,19 @@ export async function executeMcpTool(
         typeof rawObj.obligation !== 'string' ||
         rawObj.obligation.trim().length === 0
       ) {
+        if (!canRead) {
+          return toolError(
+            'Missing required field: obligation. Ask the user which loan, bill, or installment they want to pay.',
+            {
+              needsUserInput: true,
+              missingFields: ['obligation'],
+              promptForUser:
+                'Ask the user which obligation to mark as paid. Do not guess.',
+            },
+          );
+        }
         const pulled = await requireUserState(deps.syncRepo, deps.userId);
-        const now = new Date();
+        const now = getNow();
         const unpaidNames = pulled.state.recurringCommitments
           .filter((c) => {
             const st = getCommitmentDueStatus(c, now);
@@ -1086,7 +1183,7 @@ export async function executeMcpTool(
       }
 
       const input = parsed.data;
-      const resolvedDate = resolveDateInput(input.paidAt);
+      const resolvedDate = resolveDateInput(input.paidAt, getNow());
       if (!resolvedDate) {
         return toolError(
           'Invalid paidAt date. Use ISO-8601 or YYYY-MM-DD format.',
@@ -1118,12 +1215,13 @@ export async function executeMcpTool(
         pulled.state.recurringCommitments,
         input.obligation,
         'obligation',
+        canRead,
       );
       if ('error' in match) {
         return toolError(match.error, {
           needsUserInput: true,
           promptForUser: 'Ask the user to clarify which obligation they want to pay.',
-          availableObligations: match.candidates,
+          ...(canRead ? { availableObligations: match.candidates } : {}),
         });
       }
       const commitment = match.item;
@@ -1202,12 +1300,13 @@ export async function executeMcpTool(
           pulled.state.accounts,
           input.account,
           'account',
+          canRead,
         );
         if ('error' in accMatch) {
           return toolError(accMatch.error, {
             needsUserInput: true,
             promptForUser: 'Ask the user which account to pay from.',
-            availableAccounts: accMatch.candidates,
+            ...(canRead ? { availableAccounts: accMatch.candidates } : {}),
           });
         }
         if (accMatch.item.currency !== commitment.currency) {
@@ -1225,7 +1324,7 @@ export async function executeMcpTool(
         mutations: [
           {
             opId: `op-mcp-${randomUUID()}`,
-            clientTimestamp: new Date().toISOString(),
+            clientTimestamp: getNow().toISOString(),
             type: 'commitment.pay',
             commitmentId: commitment.id,
             transactionId,
@@ -1269,7 +1368,7 @@ export async function executeMcpTool(
 
       return toolSuccess({
         revision: pushed.revision,
-        obligation: updated ? summarizeCommitment(updated, new Date()) : null,
+        obligation: updated ? summarizeCommitment(updated, getNow()) : null,
         transaction: createdTx ?? null,
         summary,
       });
@@ -1284,6 +1383,17 @@ export async function executeMcpTool(
         typeof rawObj.obligation !== 'string' ||
         rawObj.obligation.trim().length === 0
       ) {
+        if (!canRead) {
+          return toolError(
+            'Missing required field: obligation. Ask the user which paid obligation they want to undo.',
+            {
+              needsUserInput: true,
+              missingFields: ['obligation'],
+              promptForUser:
+                'Ask the user which paid obligation to mark as unpaid. Do not guess.',
+            },
+          );
+        }
         const pulled = await requireUserState(deps.syncRepo, deps.userId);
         const paidObligations = pulled.state.recurringCommitments
           .filter((c) => Boolean(c.lastPaidPeriod || c.lastPaidTransactionId))
@@ -1317,12 +1427,13 @@ export async function executeMcpTool(
         pulled.state.recurringCommitments,
         parsed.data.obligation,
         'obligation',
+        canRead,
       );
       if ('error' in match) {
         return toolError(match.error, {
           needsUserInput: true,
           promptForUser: 'Ask the user to clarify which obligation they meant.',
-          availableObligations: match.candidates,
+          ...(canRead ? { availableObligations: match.candidates } : {}),
         });
       }
       const commitment = match.item;
@@ -1337,7 +1448,7 @@ export async function executeMcpTool(
         mutations: [
           {
             opId: `op-mcp-${randomUUID()}`,
-            clientTimestamp: new Date().toISOString(),
+            clientTimestamp: getNow().toISOString(),
             type: 'commitment.unpay',
             commitmentId: commitment.id,
           },
@@ -1349,7 +1460,7 @@ export async function executeMcpTool(
       );
       return toolSuccess({
         revision: pushed.revision,
-        obligation: updated ? summarizeCommitment(updated, new Date()) : null,
+        obligation: updated ? summarizeCommitment(updated, getNow()) : null,
         summary: `Marked ${commitment.name} as unpaid.`,
       });
     }
@@ -1372,6 +1483,16 @@ export async function executeMcpTool(
       if (!hasValidAmount) missingFields.push('amount');
 
       if (missingFields.length > 0) {
+        if (!canRead) {
+          return toolError(
+            `Missing required field(s): ${missingFields.join(', ')}. Ask the user to provide them instead of guessing.`,
+            {
+              needsUserInput: true,
+              missingFields,
+              promptForUser: `Please ask the user for: ${missingFields.join(', ')}. Do not guess.`,
+            },
+          );
+        }
         const pulled = await requireUserState(deps.syncRepo, deps.userId);
         const activeObligations = pulled.state.recurringCommitments
           .filter((c) => c.isActive && !isCommitmentPaidOff(c))
@@ -1419,7 +1540,7 @@ export async function executeMcpTool(
         );
       }
 
-      const resolvedDate = resolveDateInput(input.occurredAt);
+      const resolvedDate = resolveDateInput(input.occurredAt, getNow());
       if (!resolvedDate) {
         return toolError(
           'Invalid occurredAt date. Use ISO-8601 or YYYY-MM-DD format.',
@@ -1431,13 +1552,14 @@ export async function executeMcpTool(
         pulled.state.recurringCommitments,
         input.obligation,
         'obligation',
+        canRead,
       );
       if ('error' in match) {
         return toolError(match.error, {
           needsUserInput: true,
           promptForUser:
             'Ask the user to clarify which obligation the cash advance is for.',
-          availableObligations: match.candidates,
+          ...(canRead ? { availableObligations: match.candidates } : {}),
         });
       }
       const commitment = match.item;
@@ -1452,12 +1574,13 @@ export async function executeMcpTool(
           pulled.state.accounts,
           input.account,
           'account',
+          canRead,
         );
         if ('error' in accMatch) {
           return toolError(accMatch.error, {
             needsUserInput: true,
             promptForUser: 'Ask the user which account to pay the advance from.',
-            availableAccounts: accMatch.candidates,
+            ...(canRead ? { availableAccounts: accMatch.candidates } : {}),
           });
         }
         if (accMatch.item.currency !== commitment.currency) {
@@ -1475,7 +1598,7 @@ export async function executeMcpTool(
         mutations: [
           {
             opId: `op-mcp-${randomUUID()}`,
-            clientTimestamp: new Date().toISOString(),
+            clientTimestamp: getNow().toISOString(),
             type: 'commitment.advance',
             commitmentId: commitment.id,
             transactionId,
@@ -1499,7 +1622,7 @@ export async function executeMcpTool(
 
       return toolSuccess({
         revision: pushed.revision,
-        obligation: updated ? summarizeCommitment(updated, new Date()) : null,
+        obligation: updated ? summarizeCommitment(updated, getNow()) : null,
         transaction: createdTx ?? null,
         summary: `Recorded cash advance of ${formatMinorUnits(amountMinor, commitment.currency)} for ${commitment.name}. Total advance credit: ${formatMinorUnits(totalCreditMinor, commitment.currency)}.`,
       });
@@ -1520,6 +1643,16 @@ export async function executeMcpTool(
       if (!hasPaymentAccount) missingFields.push('paymentAccount');
 
       if (missingFields.length > 0) {
+        if (!canRead) {
+          return toolError(
+            `Missing required field(s): ${missingFields.join(', ')}. Ask the user instead of guessing.`,
+            {
+              needsUserInput: true,
+              missingFields,
+              promptForUser: `Ask the user for: ${missingFields.join(', ')}. Do not guess.`,
+            },
+          );
+        }
         const pulled = await requireUserState(deps.syncRepo, deps.userId);
         const creditCards = pulled.state.accounts
           .filter((a) => a.accountType === 'CREDIT_CARD')
@@ -1551,7 +1684,7 @@ export async function executeMcpTool(
       }
 
       const input = parsed.data;
-      const resolvedDate = resolveDateInput(input.paidAt);
+      const resolvedDate = resolveDateInput(input.paidAt, getNow());
       if (!resolvedDate) {
         return toolError(
           'Invalid paidAt date. Use ISO-8601 or YYYY-MM-DD format.',
@@ -1586,12 +1719,13 @@ export async function executeMcpTool(
         creditCardAccounts,
         input.card,
         'credit card',
+        canRead,
       );
       if ('error' in cardMatch) {
         return toolError(cardMatch.error, {
           needsUserInput: true,
           promptForUser: 'Ask the user which credit card they want to pay.',
-          availableCreditCards: cardMatch.candidates,
+          ...(canRead ? { availableCreditCards: cardMatch.candidates } : {}),
         });
       }
       const cardAccount = cardMatch.item;
@@ -1600,12 +1734,13 @@ export async function executeMcpTool(
         liquidAccounts,
         input.paymentAccount,
         'payment account',
+        canRead,
       );
       if ('error' in payerMatch) {
         return toolError(payerMatch.error, {
           needsUserInput: true,
           promptForUser: 'Ask the user which account to pay from.',
-          availablePaymentAccounts: payerMatch.candidates,
+          ...(canRead ? { availablePaymentAccounts: payerMatch.candidates } : {}),
         });
       }
       const paymentAccount = payerMatch.item;
@@ -1656,7 +1791,7 @@ export async function executeMcpTool(
         mutations: [
           {
             opId: `op-mcp-${randomUUID()}`,
-            clientTimestamp: new Date().toISOString(),
+            clientTimestamp: getNow().toISOString(),
             type: 'creditCard.payBill',
             creditCardAccountId: cardAccount.id,
             paymentAccountId: paymentAccount.id,
@@ -1712,6 +1847,17 @@ export async function executeMcpTool(
           ? (args as Record<string, unknown>)
           : {};
       if (typeof rawObj.card !== 'string' || rawObj.card.trim().length === 0) {
+        if (!canRead) {
+          return toolError(
+            'Missing required field: card. Ask the user which credit card payment to undo.',
+            {
+              needsUserInput: true,
+              missingFields: ['card'],
+              promptForUser:
+                'Ask the user which credit card payment to undo. Do not guess.',
+            },
+          );
+        }
         const pulled = await requireUserState(deps.syncRepo, deps.userId);
         const creditCards = pulled.state.accounts.filter(
           (a) => a.accountType === 'CREDIT_CARD',
@@ -1760,12 +1906,13 @@ export async function executeMcpTool(
         creditCards,
         parsed.data.card,
         'credit card',
+        canRead,
       );
       if ('error' in cardMatch) {
         return toolError(cardMatch.error, {
           needsUserInput: true,
           promptForUser: 'Ask the user to clarify which credit card they meant.',
-          availableCreditCards: cardMatch.candidates,
+          ...(canRead ? { availableCreditCards: cardMatch.candidates } : {}),
         });
       }
       const cardAccount = cardMatch.item;
@@ -1786,7 +1933,7 @@ export async function executeMcpTool(
         mutations: [
           {
             opId: `op-mcp-${randomUUID()}`,
-            clientTimestamp: new Date().toISOString(),
+            clientTimestamp: getNow().toISOString(),
             type: 'creditCard.unpayBill',
             creditCardAccountId: cardAccount.id,
           },
@@ -1800,6 +1947,7 @@ export async function executeMcpTool(
         account: updatedCard,
         commitments: pushed.state.recurringCommitments,
         transactions: pushed.state.transactions,
+        currentDate: getNow(),
       });
 
       return toolSuccess({

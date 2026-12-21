@@ -25,6 +25,7 @@ import {
   normalizeLegacyCategoryId,
   parseDecimalToMinorUnits,
   rankCategoriesByFrequency,
+  serializeTransactionsToCsv,
   smartDefaultsSchema,
   transactionSchema,
   upsertAccountInputSchema,
@@ -390,5 +391,48 @@ describe('Dashboard Aggregation Engine (computeDashboardMetrics)', () => {
     expect(
       metrics.categoryBreakdown.reduce((sum, item) => sum + item.amountMinor, 0),
     ).toBe(metrics.expenseMinor);
+  });
+});
+
+describe('CSV Formula Neutralization (F-13)', () => {
+  it('prefixes dangerous spreadsheet formula starters in text fields while leaving numeric Amount untouched', () => {
+    const csv = serializeTransactionsToCsv(
+      [
+        {
+          id: 'tx-csv-1',
+          type: 'EXPENSE',
+          amountMinor: 12550,
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          categoryId: 'cat-daily-living',
+          merchant: '=SUM(A1:A2)',
+          note: '+cmd|" /C calc"!A0',
+          occurredAt: '2026-11-27T12:00:00.000Z',
+          createdAt: '2026-11-27T12:00:00.000Z',
+        },
+        {
+          id: 'tx-csv-2',
+          type: 'EXPENSE',
+          amountMinor: 500,
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          categoryId: 'cat-daily-living',
+          merchant: '-1+1',
+          note: '@SUM(1,2)',
+          occurredAt: '2026-11-27T12:01:00.000Z',
+          createdAt: '2026-11-27T12:01:00.000Z',
+        },
+      ],
+      DEFAULT_CATEGORIES,
+      DEFAULT_ACCOUNTS,
+    );
+
+    const rows = csv.split('\r\n');
+    expect(rows[1]).toContain(',125.50,');
+    expect(rows[1]).toContain("'=SUM(A1:A2)");
+    expect(rows[1]).toContain("\"'+" + 'cmd|"" /C calc""!A0"');
+    expect(rows[2]).toContain(',5.00,');
+    expect(rows[2]).toContain("'-1+1");
+    expect(rows[2]).toContain("'@SUM(1,2)");
   });
 });

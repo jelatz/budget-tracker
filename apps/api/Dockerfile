@@ -21,6 +21,7 @@ RUN pnpm --filter @repo/api build
 RUN pnpm --filter @repo/api deploy --prod --legacy /prod/api
 RUN rm -f /prod/api/.env /prod/api/.env.*
 RUN cp -r /app/apps/api/dist /prod/api/dist
+RUN rm -f /prod/api/dist/vercel.mjs /prod/api/dist/*.map
 
 FROM node:22-alpine AS runner
 WORKDIR /app
@@ -30,9 +31,11 @@ ENV HOST=0.0.0.0
 ENV PORT=3000
 ENV NODE_OPTIONS="--max-old-space-size=96"
 
-COPY --from=builder --chown=node:node /prod/api ./
+COPY --from=builder /prod/api ./
 
 USER node
 EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 CMD ["node", "dist/index.js"]

@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import { hashSessionToken } from '../../core/auth/crypto';
 import {
   isNonAccessToken,
+  isOAuthAccessToken,
   type AuthenticatedSession,
   type SessionVerifier,
 } from '../../core/auth/middleware';
@@ -13,31 +14,58 @@ import {
   SUPPORTED_MCP_PROTOCOL_VERSIONS,
   type JsonRpcResponse,
 } from './handler';
-import { resolvePublicOrigin } from './oauth';
+import {
+  defaultPreviousSigningSecret,
+  defaultSigningSecret,
+  resolvePublicOrigin,
+  verifyMcpAccessTokenBinding,
+  type McpScope,
+} from './oauth';
 
 export interface McpRoutesDependencies {
   verifySessionTokenHash: SessionVerifier;
   transactionsRepo: TransactionsRepository;
   syncRepo: SyncRepository;
+  getSigningSecrets?: () => string[];
+  getPublicOrigin?: () => string | undefined;
+  now?: () => Date;
+}
+
+function resolveDefaultSigningSecrets(): string[] {
+  const primary = defaultSigningSecret();
+  const previous = defaultPreviousSigningSecret();
+  return previous && previous !== primary ? [primary, previous] : [primary];
 }
 
 async function authenticateMcpBearer(
   c: Context,
-  verifySessionTokenHash: SessionVerifier,
-): Promise<AuthenticatedSession | null> {
+  deps: Pick<McpRoutesDependencies, 'verifySessionTokenHash' | 'getSigningSecrets'>,
+): Promise<{ session: AuthenticatedSession; scopes: McpScope[] } | null> {
   const authHeader = c.req.header('authorization');
   if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) {
     return null;
   }
   const token = authHeader.slice(7).trim();
-  if (!token || isNonAccessToken(token)) {
+  if (!token || isNonAccessToken(token) || !isOAuthAccessToken(token)) {
     return null;
   }
-  return verifySessionTokenHash(hashSessionToken(token));
+  const secrets = (deps.getSigningSecrets ?? resolveDefaultSigningSecrets)();
+  const binding = verifyMcpAccessTokenBinding(token, secrets);
+  if (!binding) {
+    return null;
+  }
+  const session = await deps.verifySessionTokenHash(hashSessionToken(token));
+  if (!session) {
+    return null;
+  }
+  return { session, scopes: binding.scopes };
 }
 
-function unauthorizedMcpResponse(c: Context): Response {
-  const origin = resolvePublicOrigin(c);
+function unauthorizedMcpResponse(
+  c: Context,
+  configuredOrigin?: string,
+): Response {
+  const origin = resolvePublicOrigin(c, configuredOrigin);
   c.header(
     'WWW-Authenticate',
     `Bearer realm="budget-tracker", resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
@@ -54,9 +82,9 @@ function unauthorizedMcpResponse(c: Context): Response {
 export function createMcpRoutes(deps: McpRoutesDependencies) {
   return new Hono()
     .get('/mcp', async (c) => {
-      const session = await authenticateMcpBearer(c, deps.verifySessionTokenHash);
-      if (!session) {
-        return unauthorizedMcpResponse(c);
+      const auth = await authenticateMcpBearer(c, deps);
+      if (!auth) {
+        return unauthorizedMcpResponse(c, deps.getPublicOrigin?.());
       }
       c.header('Allow', 'POST, DELETE, OPTIONS');
       return c.json(
@@ -69,16 +97,16 @@ export function createMcpRoutes(deps: McpRoutesDependencies) {
       );
     })
     .delete('/mcp', async (c) => {
-      const session = await authenticateMcpBearer(c, deps.verifySessionTokenHash);
-      if (!session) {
-        return unauthorizedMcpResponse(c);
+      const auth = await authenticateMcpBearer(c, deps);
+      if (!auth) {
+        return unauthorizedMcpResponse(c, deps.getPublicOrigin?.());
       }
       return c.body(null, 204);
     })
     .post('/mcp', async (c) => {
-      const session = await authenticateMcpBearer(c, deps.verifySessionTokenHash);
-      if (!session) {
-        return unauthorizedMcpResponse(c);
+      const auth = await authenticateMcpBearer(c, deps);
+      if (!auth) {
+        return unauthorizedMcpResponse(c, deps.getPublicOrigin?.());
       }
 
       let rawBody: unknown;
@@ -109,9 +137,11 @@ export function createMcpRoutes(deps: McpRoutesDependencies) {
       c.header('MCP-Protocol-Version', headerProtocolVersion);
 
       const toolDeps = {
-        userId: session.user.id,
+        userId: auth.session.user.id,
         transactionsRepo: deps.transactionsRepo,
         syncRepo: deps.syncRepo,
+        scopes: auth.scopes,
+        ...(deps.now ? { now: deps.now } : {}),
       };
 
       if (Array.isArray(rawBody)) {

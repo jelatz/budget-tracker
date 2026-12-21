@@ -22,6 +22,10 @@ export const OAUTH_ACCESS_TOKEN_PREFIX = 'bt_at_';
 export const OAUTH_REFRESH_TOKEN_PREFIX = 'bt_rt_';
 export const OAUTH_CODE_TOKEN_PREFIX = 'bt_code_';
 
+export function isOAuthAccessToken(token: string): boolean {
+  return token.startsWith(OAUTH_ACCESS_TOKEN_PREFIX);
+}
+
 export function isNonAccessToken(token: string): boolean {
   return (
     token.startsWith(OAUTH_REFRESH_TOKEN_PREFIX) ||
@@ -60,6 +64,13 @@ export function createRequireAuthMiddleware(
 
     if (isNonAccessToken(token)) {
       throw new AppError('UNAUTHORIZED', 'Invalid access token.');
+    }
+
+    if (isOAuthAccessToken(token)) {
+      throw new AppError(
+        'UNAUTHORIZED',
+        'OAuth access tokens cannot be used on this endpoint.',
+      );
     }
 
     if (usingCookieAuth && STATE_CHANGING_METHODS.has(c.req.method.toUpperCase())) {

@@ -4,13 +4,20 @@ import {
   type Account,
   type UpdateAccountRequest,
 } from '@repo/contracts';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, or } from 'drizzle-orm';
 import {
   getMoneyCipher,
   type MoneyCipher,
 } from '../../core/crypto/field-encryption';
 import type { AppDatabase } from '../../core/db/client';
-import { accounts, users, userSettings } from '../../core/db/schema';
+import {
+  accounts,
+  incomeSources,
+  recurringCommitments,
+  transactions,
+  users,
+  userSettings,
+} from '../../core/db/schema';
 import { AppError } from '../../core/errors';
 
 export interface AccountsRepository {
@@ -336,6 +343,78 @@ export function createPgAccountsRepository(
           throw new AppError(
             'CONFLICT',
             'Cannot delete the last remaining account.',
+          );
+        }
+
+        const [linkedTransactions, linkedCommitments, linkedIncomeSources] =
+          await Promise.all([
+            tx
+              .select({ id: transactions.id, type: transactions.type })
+              .from(transactions)
+              .where(
+                and(
+                  eq(transactions.userId, userId),
+                  or(
+                    eq(transactions.accountId, accountId),
+                    eq(transactions.toAccountId, accountId),
+                  ),
+                ),
+              ),
+            tx
+              .select({
+                id: recurringCommitments.id,
+                name: recurringCommitments.name,
+              })
+              .from(recurringCommitments)
+              .where(
+                and(
+                  eq(recurringCommitments.userId, userId),
+                  eq(recurringCommitments.accountId, accountId),
+                ),
+              ),
+            tx
+              .select({ id: incomeSources.id, name: incomeSources.name })
+              .from(incomeSources)
+              .where(
+                and(
+                  eq(incomeSources.userId, userId),
+                  eq(incomeSources.accountId, accountId),
+                ),
+              ),
+          ]);
+
+        if (
+          linkedTransactions.length > 0 ||
+          linkedCommitments.length > 0 ||
+          linkedIncomeSources.length > 0
+        ) {
+          const parts: string[] = [];
+          if (linkedTransactions.length > 0) {
+            parts.push(
+              `${linkedTransactions.length} ${
+                linkedTransactions.length === 1 ? 'transaction' : 'transactions'
+              }`,
+            );
+          }
+          if (linkedCommitments.length > 0) {
+            parts.push(
+              `${linkedCommitments.length} ${
+                linkedCommitments.length === 1 ? 'obligation' : 'obligations'
+              }`,
+            );
+          }
+          if (linkedIncomeSources.length > 0) {
+            parts.push(
+              `${linkedIncomeSources.length} ${
+                linkedIncomeSources.length === 1
+                  ? 'payday source'
+                  : 'payday sources'
+              }`,
+            );
+          }
+          throw new AppError(
+            'CONFLICT',
+            `Cannot delete account while linked to ${parts.join(', ')}. Reassign or delete them first.`,
           );
         }
 

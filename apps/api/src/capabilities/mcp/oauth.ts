@@ -1,11 +1,14 @@
 import {
   createHash,
   createHmac,
+  randomBytes,
   randomUUID,
   timingSafeEqual,
 } from 'node:crypto';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
+import { isSecureCookieRequest } from '../../core/auth/cookie';
 import {
   generateSessionToken,
   hashSessionToken,
@@ -16,25 +19,89 @@ import {
   OAUTH_CODE_TOKEN_PREFIX,
   OAUTH_REFRESH_TOKEN_PREFIX,
 } from '../../core/auth/middleware';
-import { getEnv } from '../../core/env';
+import { getEnv, parseMcpAllowedRedirectUris } from '../../core/env';
 import { logWarn } from '../../core/logger';
+import { DUMMY_PASSWORD_HASH } from '../auth/handler';
 import type { AuthRepository } from '../auth/repository';
 
 const ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
 const REFRESH_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60; // 90 days
 const AUTH_CODE_TTL_SECONDS = 5 * 60; // 5 minutes
 const CSRF_TOKEN_TTL_SECONDS = 10 * 60; // 10 minutes
-const DEFAULT_SCOPES = ['budget:read', 'budget:write'] as const;
+const OAUTH_CSRF_COOKIE_NAME = 'bt_oauth_csrf';
+const FAMILY_ID_REGEX = /^[0-9a-f]{16}$/;
+
+function setOAuthCsrfCookie(c: Context, nonce: string): void {
+  setCookie(c, OAUTH_CSRF_COOKIE_NAME, nonce, {
+    path: '/oauth/authorize',
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: isSecureCookieRequest(c),
+    maxAge: CSRF_TOKEN_TTL_SECONDS,
+  });
+}
+
+function clearOAuthCsrfCookie(c: Context): void {
+  deleteCookie(c, OAUTH_CSRF_COOKIE_NAME, {
+    path: '/oauth/authorize',
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: isSecureCookieRequest(c),
+  });
+}
+export const VALID_MCP_SCOPES = ['budget:read', 'budget:write'] as const;
+export type McpScope = (typeof VALID_MCP_SCOPES)[number];
+const DEFAULT_SCOPES: readonly McpScope[] = VALID_MCP_SCOPES;
+const AUTHORIZE_CSP_HEADER =
+  "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'self'";
+
+export function parseMcpScopes(rawScope: string | undefined): McpScope[] | null {
+  const trimmed = rawScope?.trim() ?? '';
+  if (!trimmed) {
+    return [...DEFAULT_SCOPES];
+  }
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  const found = new Set<McpScope>();
+  for (const token of tokens) {
+    if (token !== 'budget:read' && token !== 'budget:write') {
+      return null;
+    }
+    found.add(token);
+  }
+  if (found.size === 0) {
+    return null;
+  }
+  return VALID_MCP_SCOPES.filter((s) => found.has(s));
+}
+
+function encodeScopeCode(scopes: readonly McpScope[]): string {
+  const hasRead = scopes.includes('budget:read');
+  const hasWrite = scopes.includes('budget:write');
+  if (hasRead && hasWrite) return 'rw';
+  if (hasRead) return 'r';
+  if (hasWrite) return 'w';
+  return 'r';
+}
+
+function decodeScopeCode(code: string): McpScope[] | null {
+  if (code === 'rw') return ['budget:read', 'budget:write'];
+  if (code === 'r') return ['budget:read'];
+  if (code === 'w') return ['budget:write'];
+  return null;
+}
 
 export interface McpStaticOAuthClient {
   clientId: string;
   clientSecret?: string;
+  redirectUris: readonly string[];
 }
 
 export interface McpOAuthDependencies {
   authRepo: AuthRepository;
   getSigningSecret?: () => string;
+  getPreviousSigningSecret?: () => string | undefined;
   getStaticClient?: () => McpStaticOAuthClient | undefined;
+  getPublicOrigin?: () => string | undefined;
 }
 
 type ResolvedOAuthClient =
@@ -42,6 +109,7 @@ type ResolvedOAuthClient =
       kind: 'static';
       clientId: string;
       clientName: string;
+      redirectUris: readonly string[];
       authMethod: 'none' | 'client_secret_post';
       clientSecret?: string;
     }
@@ -63,12 +131,24 @@ function timingSafeEqualStrings(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-function defaultSigningSecret(): string {
+export function defaultSigningSecret(): string {
+  const dedicated = process.env.MCP_OAUTH_SIGNING_SECRET?.trim();
+  if (dedicated) {
+    return dedicated;
+  }
   const direct = process.env.DATA_ENCRYPTION_KEY?.trim();
   if (direct) {
     return direct;
   }
   return getEnv().DATA_ENCRYPTION_KEY;
+}
+
+export function defaultPreviousSigningSecret(): string | undefined {
+  const dedicated = process.env.MCP_OAUTH_SIGNING_SECRET?.trim();
+  if (dedicated) {
+    return process.env.MCP_OAUTH_SIGNING_SECRET_PREVIOUS?.trim() || undefined;
+  }
+  return process.env.DATA_ENCRYPTION_KEY_PREVIOUS?.trim() || undefined;
 }
 
 function defaultStaticClient(): McpStaticOAuthClient | undefined {
@@ -79,6 +159,9 @@ function defaultStaticClient(): McpStaticOAuthClient | undefined {
   const clientSecret = process.env.MCP_OAUTH_CLIENT_SECRET?.trim();
   return {
     clientId,
+    redirectUris: parseMcpAllowedRedirectUris(
+      process.env.MCP_OAUTH_ALLOWED_REDIRECT_URIS,
+    ),
     ...(clientSecret ? { clientSecret } : {}),
   };
 }
@@ -87,11 +170,62 @@ function deriveSubkey(masterSecret: string, purpose: string): Buffer {
   return createHmac('sha256', masterSecret).update(purpose).digest();
 }
 
+interface OAuthKeySet {
+  dcrIdKey: Buffer;
+  dcrSecretKey: Buffer;
+  csrfKey: Buffer;
+  codeKey: Buffer;
+  rtBindKey: Buffer;
+  atBindKey: Buffer;
+}
+
+function deriveKeySet(master: string): OAuthKeySet {
+  return {
+    dcrIdKey: deriveSubkey(master, 'budget-tracker:mcp:dcr-id'),
+    dcrSecretKey: deriveSubkey(master, 'budget-tracker:mcp:dcr-secret'),
+    csrfKey: deriveSubkey(master, 'budget-tracker:mcp:oauth-csrf'),
+    codeKey: deriveSubkey(master, 'budget-tracker:mcp:oauth-code'),
+    rtBindKey: deriveSubkey(master, 'budget-tracker:mcp:oauth-rt-bind'),
+    atBindKey: deriveSubkey(master, 'budget-tracker:mcp:oauth-at-bind'),
+  };
+}
+
 function computeHmacTag(subkey: Buffer, data: string, length = 32): string {
   return createHmac('sha256', subkey)
     .update(data)
     .digest('base64url')
     .slice(0, length);
+}
+
+export function verifyMcpAccessTokenBinding(
+  token: string,
+  signingSecrets: readonly string[],
+): { scopes: McpScope[] } | null {
+  if (!token.startsWith(OAUTH_ACCESS_TOKEN_PREFIX)) {
+    return null;
+  }
+  const body = token.slice(OAUTH_ACCESS_TOKEN_PREFIX.length);
+  const parts = body.split('.');
+  if (parts.length !== 3) {
+    return null;
+  }
+  const [rawAccess, scopeCode, sig] = parts;
+  if (!rawAccess || !scopeCode || !sig) {
+    return null;
+  }
+  const scopes = decodeScopeCode(scopeCode);
+  if (!scopes) {
+    return null;
+  }
+  for (const secret of signingSecrets) {
+    if (!secret) continue;
+    const atBindKey = deriveSubkey(secret, 'budget-tracker:mcp:oauth-at-bind');
+    const expected = computeHmacTag(atBindKey, `${scopeCode}:${rawAccess}`, 24);
+    if (timingSafeEqualStrings(sig, expected)) {
+      return { scopes };
+    }
+  }
+  return null;
 }
 
 function signJsonToken(
@@ -142,6 +276,19 @@ function isLoopbackHostname(hostname: string): boolean {
   return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]';
 }
 
+function isSafeHostHeader(host: string): boolean {
+  if (/[\s"'<>\\/@?#]/.test(host)) {
+    return false;
+  }
+  for (let i = 0; i < host.length; i++) {
+    const code = host.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function isValidOAuthRedirectUri(uriStr: string): boolean {
   try {
     const parsed = new URL(uriStr);
@@ -160,15 +307,63 @@ export function isValidOAuthRedirectUri(uriStr: string): boolean {
   }
 }
 
-export function resolvePublicOrigin(c: {
-  req: {
-    url: string;
-    header: (name: string) => string | undefined;
-  };
-}): string {
-  const rawForwardedHost = c.req.header('x-forwarded-host')?.split(',')[0]?.trim();
+export function resolvePublicOrigin(
+  c: {
+    req: {
+      url: string;
+      header: (name: string) => string | undefined;
+    };
+  },
+  configuredOrigin?: string,
+): string {
+  const explicit = configuredOrigin?.trim() || process.env.PUBLIC_API_ORIGIN?.trim();
+  if (explicit) {
+    const parsedExplicit = new URL(explicit);
+    if (
+      parsedExplicit.protocol === 'http:' ||
+      parsedExplicit.protocol === 'https:'
+    ) {
+      if (
+        process.env.NODE_ENV === 'production' &&
+        parsedExplicit.protocol !== 'https:'
+      ) {
+        throw new Error('PUBLIC_API_ORIGIN must use https:// in production');
+      }
+      return parsedExplicit.origin.replace(/\/+$/, '');
+    }
+    throw new Error('PUBLIC_API_ORIGIN must use http:// or https://');
+  }
+  const vercelHost =
+    process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
+    process.env.VERCEL_URL?.trim();
+  if (vercelHost) {
+    const normalizedVercel = /^https?:\/\//i.test(vercelHost)
+      ? vercelHost
+      : `https://${vercelHost}`;
+    try {
+      const parsedVercel = new URL(normalizedVercel);
+      if (
+        parsedVercel.protocol === 'https:' ||
+        (process.env.NODE_ENV !== 'production' &&
+          parsedVercel.protocol === 'http:')
+      ) {
+        return parsedVercel.origin.replace(/\/+$/, '');
+      }
+    } catch {
+      // Fall through
+    }
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'PUBLIC_API_ORIGIN must be configured in production when running outside Vercel.',
+    );
+  }
+  const rawForwardedHost = c.req
+    .header('x-forwarded-host')
+    ?.split(',')[0]
+    ?.trim();
   const host = rawForwardedHost || c.req.header('host')?.trim();
-  if (host) {
+  if (host && isSafeHostHeader(host)) {
     const hostnameOnly = host.replace(/:\d+$/, '');
     const rawProto = c.req
       .header('x-forwarded-proto')
@@ -181,7 +376,11 @@ export function resolvePublicOrigin(c: {
         : isLoopbackHostname(hostnameOnly)
           ? 'http'
           : 'https';
-    return `${proto}://${host}`.replace(/\/+$/, '');
+    try {
+      return new URL(`${proto}://${host}`).origin.replace(/\/+$/, '');
+    } catch {
+      // Fall through to request URL origin
+    }
   }
   return new URL(c.req.url).origin.replace(/\/+$/, '');
 }
@@ -212,6 +411,7 @@ const csrfPayloadSchema = z.object({
   state: z.string(),
   scope: z.string(),
   resource: z.string(),
+  nonce: z.string().min(16),
   exp: z.number().int().positive(),
 });
 
@@ -250,6 +450,27 @@ function renderAuthorizeHtml(params: {
   const safeClientName = escapeHtml(params.clientName);
   const safeEmail = escapeHtml(params.emailValue ?? '');
   const safeError = params.errorMessage ? escapeHtml(params.errorMessage) : '';
+  const grantedScopes = parseMcpScopes(params.scope) ?? [];
+  const hasRead = grantedScopes.includes('budget:read');
+  const hasWrite = grantedScopes.includes('budget:write');
+  const permissionBullets: string[] = [];
+  if (hasRead) {
+    permissionBullets.push(
+      '<li>View accounts, categories, obligations, and recent transactions</li>',
+    );
+  }
+  if (hasWrite) {
+    permissionBullets.push(
+      '<li>Log expenses, income, transfers, and obligation payments</li>',
+      '<li>Delete transactions or undo obligation payments</li>',
+    );
+  }
+  const scopeIntro =
+    hasRead && hasWrite
+      ? 'to read your budget and log or manage transactions.'
+      : hasRead
+        ? 'to view your budget data (read-only access).'
+        : 'to log or manage your transactions.';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -365,14 +586,12 @@ function renderAuthorizeHtml(params: {
   <main class="card">
     <span class="badge">Budget Tracker MCP</span>
     <h1>Connect ${safeClientName}</h1>
-    <p class="muted">Sign in with your Budget Tracker account to allow <strong>${safeClientName}</strong> to read your budget and log or manage transactions.</p>
+    <p class="muted">Sign in with your Budget Tracker account to allow <strong>${safeClientName}</strong> ${scopeIntro}</p>
 
     <div class="scope-box">
       <strong>Requested permissions:</strong>
       <ul>
-        <li>View accounts, categories, obligations, and recent transactions</li>
-        <li>Log expenses, income, transfers, and obligation payments</li>
-        <li>Delete transactions or undo obligation payments</li>
+        ${permissionBullets.join('\n        ')}
       </ul>
     </div>
 
@@ -514,8 +733,7 @@ function renderAuthorizeErrorPage(message: string): string {
 
 function resolveClient(
   clientId: string,
-  dcrIdKey: Buffer,
-  dcrSecretKey: Buffer,
+  keySets: readonly OAuthKeySet[],
   staticClient?: McpStaticOAuthClient,
 ): ResolvedOAuthClient | null {
   if (staticClient && timingSafeEqualStrings(clientId, staticClient.clientId)) {
@@ -523,6 +741,7 @@ function resolveClient(
       kind: 'static',
       clientId: staticClient.clientId,
       clientName: 'Budget Tracker MCP Client',
+      redirectUris: staticClient.redirectUris,
       authMethod: staticClient.clientSecret ? 'client_secret_post' : 'none',
       ...(staticClient.clientSecret
         ? { clientSecret: staticClient.clientSecret }
@@ -530,30 +749,34 @@ function resolveClient(
     };
   }
 
-  const parsedDcr = verifyJsonToken(
-    dcrIdKey,
-    clientId,
-    'dcr_',
-    dcrTokenPayloadSchema,
-    16,
-  );
-  if (!parsedDcr) {
-    return null;
+  for (const keys of keySets) {
+    const parsedDcr = verifyJsonToken(
+      keys.dcrIdKey,
+      clientId,
+      'dcr_',
+      dcrTokenPayloadSchema,
+      16,
+    );
+    if (!parsedDcr) {
+      continue;
+    }
+
+    const clientSecret =
+      parsedDcr.m !== 'none'
+        ? `dcs_${computeHmacTag(keys.dcrSecretKey, clientId, 32)}`
+        : undefined;
+
+    return {
+      kind: 'dcr',
+      clientId,
+      clientName: parsedDcr.n,
+      redirectUris: parsedDcr.r,
+      authMethod: parsedDcr.m,
+      ...(clientSecret ? { clientSecret } : {}),
+    };
   }
 
-  const clientSecret =
-    parsedDcr.m !== 'none'
-      ? `dcs_${computeHmacTag(dcrSecretKey, clientId, 32)}`
-      : undefined;
-
-  return {
-    kind: 'dcr',
-    clientId,
-    clientName: parsedDcr.n,
-    redirectUris: parsedDcr.r,
-    authMethod: parsedDcr.m,
-    ...(clientSecret ? { clientSecret } : {}),
-  };
+  return null;
 }
 
 function isRedirectAllowedForClient(
@@ -563,10 +786,7 @@ function isRedirectAllowedForClient(
   if (!isValidOAuthRedirectUri(redirectUri)) {
     return false;
   }
-  if (client.kind === 'dcr') {
-    return client.redirectUris.includes(redirectUri);
-  }
-  return true;
+  return client.redirectUris.length > 0 && client.redirectUris.includes(redirectUri);
 }
 
 function parseBasicAuthHeader(
@@ -605,17 +825,29 @@ function parseBasicAuthHeader(
 
 export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
   const getSecret = deps.getSigningSecret ?? defaultSigningSecret;
+  const getPreviousSecret =
+    deps.getPreviousSigningSecret ?? defaultPreviousSigningSecret;
   const getStaticClient = deps.getStaticClient ?? defaultStaticClient;
+  const getPublicOrigin = deps.getPublicOrigin;
 
-  const getKeys = () => {
-    const master = getSecret();
-    return {
-      dcrIdKey: deriveSubkey(master, 'budget-tracker:mcp:dcr-id'),
-      dcrSecretKey: deriveSubkey(master, 'budget-tracker:mcp:dcr-secret'),
-      csrfKey: deriveSubkey(master, 'budget-tracker:mcp:oauth-csrf'),
-      codeKey: deriveSubkey(master, 'budget-tracker:mcp:oauth-code'),
-      rtBindKey: deriveSubkey(master, 'budget-tracker:mcp:oauth-rt-bind'),
-    };
+  const getKeySets = (): OAuthKeySet[] => {
+    const primary = getSecret();
+    const previous = getPreviousSecret()?.trim();
+    const keySets = [deriveKeySet(primary)];
+    if (previous && previous !== primary) {
+      keySets.push(deriveKeySet(previous));
+    }
+    return keySets;
+  };
+
+  const resolveOrigin = (c: {
+    req: { url: string; header: (name: string) => string | undefined };
+  }) => resolvePublicOrigin(c, getPublicOrigin?.());
+
+  const setAuthorizeHeaders = (c: { header: (name: string, value: string) => void }) => {
+    c.header('Cache-Control', 'no-store');
+    c.header('Pragma', 'no-cache');
+    c.header('Content-Security-Policy', AUTHORIZE_CSP_HEADER);
   };
 
   const buildProtectedResourceMetadata = (origin: string) => ({
@@ -643,22 +875,24 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
 
   return new Hono()
     .get('/.well-known/oauth-protected-resource', (c) => {
-      const origin = resolvePublicOrigin(c);
+      const origin = resolveOrigin(c);
       return c.json(buildProtectedResourceMetadata(origin));
     })
     .get('/.well-known/oauth-protected-resource/mcp', (c) => {
-      const origin = resolvePublicOrigin(c);
+      const origin = resolveOrigin(c);
       return c.json(buildProtectedResourceMetadata(origin));
     })
     .get('/.well-known/oauth-authorization-server', (c) => {
-      const origin = resolvePublicOrigin(c);
+      const origin = resolveOrigin(c);
       return c.json(buildAuthorizationServerMetadata(origin));
     })
     .get('/.well-known/openid-configuration', (c) => {
-      const origin = resolvePublicOrigin(c);
+      const origin = resolveOrigin(c);
       return c.json(buildAuthorizationServerMetadata(origin));
     })
     .post('/oauth/register', async (c) => {
+      c.header('Cache-Control', 'no-store');
+      c.header('Pragma', 'no-cache');
       let rawBody: unknown;
       try {
         rawBody = await c.req.json();
@@ -684,7 +918,7 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
         );
       }
 
-      const { dcrIdKey, dcrSecretKey } = getKeys();
+      const { dcrIdKey, dcrSecretKey } = getKeySets()[0];
       const issuedAt = Math.floor(Date.now() / 1000);
       const clientId = signJsonToken(
         dcrIdKey,
@@ -704,7 +938,6 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
           ? `dcs_${computeHmacTag(dcrSecretKey, clientId, 32)}`
           : undefined;
 
-      c.header('Cache-Control', 'no-store');
       return c.json(
         {
           client_id: clientId,
@@ -722,8 +955,7 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
       );
     })
     .get('/oauth/authorize', (c) => {
-      c.header('Cache-Control', 'no-store');
-      c.header('Pragma', 'no-cache');
+      setAuthorizeHeaders(c);
 
       const responseType = c.req.query('response_type')?.trim();
       const clientId = c.req.query('client_id')?.trim() ?? '';
@@ -732,8 +964,16 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
       const codeChallengeMethod =
         c.req.query('code_challenge_method')?.trim() || 'S256';
       const state = c.req.query('state') ?? '';
-      const scope = c.req.query('scope')?.trim() || DEFAULT_SCOPES.join(' ');
+      const parsedScopes = parseMcpScopes(c.req.query('scope'));
       const resource = c.req.query('resource')?.trim() ?? '';
+
+      if (!parsedScopes) {
+        return c.html(
+          renderAuthorizeErrorPage('Invalid or unsupported OAuth scope.'),
+          400,
+        );
+      }
+      const scope = parsedScopes.join(' ');
 
       if (responseType !== 'code') {
         return c.html(
@@ -742,13 +982,9 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
         );
       }
 
-      const { dcrIdKey, dcrSecretKey, csrfKey } = getKeys();
-      const client = resolveClient(
-        clientId,
-        dcrIdKey,
-        dcrSecretKey,
-        getStaticClient(),
-      );
+      const keySets = getKeySets();
+      const { csrfKey } = keySets[0];
+      const client = resolveClient(clientId, keySets, getStaticClient());
       if (!client) {
         return c.html(renderAuthorizeErrorPage('Unknown OAuth client_id.'), 400);
       }
@@ -778,6 +1014,8 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
         );
       }
 
+      const csrfNonce = randomBytes(16).toString('base64url');
+      setOAuthCsrfCookie(c, csrfNonce);
       const csrfToken = signJsonToken(csrfKey, 'csrf_', {
         clientId,
         redirectUri,
@@ -785,6 +1023,7 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
         state,
         scope,
         resource,
+        nonce: csrfNonce,
         exp: Math.floor(Date.now() / 1000) + CSRF_TOKEN_TTL_SECONDS,
       });
 
@@ -803,8 +1042,7 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
       );
     })
     .post('/oauth/authorize', async (c) => {
-      c.header('Cache-Control', 'no-store');
-      c.header('Pragma', 'no-cache');
+      setAuthorizeHeaders(c);
 
       let bodyRecord: Record<string, string>;
       try {
@@ -823,25 +1061,42 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
       const codeChallengeMethod =
         bodyRecord.code_challenge_method?.trim() || 'S256';
       const state = bodyRecord.state ?? '';
-      const scope = bodyRecord.scope?.trim() || DEFAULT_SCOPES.join(' ');
+      const parsedScopes = parseMcpScopes(bodyRecord.scope);
       const resource = bodyRecord.resource?.trim() ?? '';
       const decision = bodyRecord.decision?.trim() ?? 'approve';
 
-      const { dcrIdKey, dcrSecretKey, csrfKey, codeKey } = getKeys();
-      const verifiedCsrf = verifyJsonToken(
-        csrfKey,
-        csrfToken,
-        'csrf_',
-        csrfPayloadSchema,
-      );
+      if (!parsedScopes) {
+        return c.html(
+          renderAuthorizeErrorPage('Invalid or unsupported OAuth scope.'),
+          400,
+        );
+      }
+      const scope = parsedScopes.join(' ');
+
+      const keySets = getKeySets();
+      const { csrfKey, codeKey } = keySets[0];
+      let verifiedCsrf: z.infer<typeof csrfPayloadSchema> | null = null;
+      for (const keys of keySets) {
+        verifiedCsrf = verifyJsonToken(
+          keys.csrfKey,
+          csrfToken,
+          'csrf_',
+          csrfPayloadSchema,
+        );
+        if (verifiedCsrf) break;
+      }
+      const cookieNonce = getCookie(c, OAUTH_CSRF_COOKIE_NAME)?.trim() ?? '';
       const nowSec = Math.floor(Date.now() / 1000);
       if (
         !verifiedCsrf ||
+        !cookieNonce ||
+        !timingSafeEqualStrings(verifiedCsrf.nonce, cookieNonce) ||
         verifiedCsrf.exp < nowSec ||
         verifiedCsrf.clientId !== clientId ||
         verifiedCsrf.redirectUri !== redirectUri ||
         verifiedCsrf.codeChallenge !== codeChallenge ||
         verifiedCsrf.state !== state ||
+        verifiedCsrf.scope !== scope ||
         verifiedCsrf.resource !== resource
       ) {
         return c.html(
@@ -850,17 +1105,13 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
         );
       }
 
-      const client = resolveClient(
-        clientId,
-        dcrIdKey,
-        dcrSecretKey,
-        getStaticClient(),
-      );
+      const client = resolveClient(clientId, keySets, getStaticClient());
       if (!client || !isRedirectAllowedForClient(client, redirectUri)) {
         return c.html(renderAuthorizeErrorPage('Invalid OAuth client.'), 400);
       }
 
       if (decision === 'deny') {
+        clearOAuthCsrfCookie(c);
         const target = new URL(redirectUri);
         target.searchParams.set('error', 'access_denied');
         if (state) {
@@ -881,6 +1132,8 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
       const password = bodyRecord.password ?? '';
 
       const renderInvalidCredentials = (msg: string) => {
+        const nextNonce = randomBytes(16).toString('base64url');
+        setOAuthCsrfCookie(c, nextNonce);
         const nextCsrf = signJsonToken(csrfKey, 'csrf_', {
           clientId,
           redirectUri,
@@ -888,6 +1141,7 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
           state,
           scope,
           resource,
+          nonce: nextNonce,
           exp: Math.floor(Date.now() / 1000) + CSRF_TOKEN_TTL_SECONDS,
         });
         return c.html(
@@ -913,7 +1167,11 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
       }
 
       const userRecord = await deps.authRepo.findUserByEmail(email);
-      if (!userRecord || !(await verifyPassword(password, userRecord.passwordHash))) {
+      if (!userRecord) {
+        await verifyPassword(password, DUMMY_PASSWORD_HASH);
+        return renderInvalidCredentials('Invalid email or password.');
+      }
+      if (!(await verifyPassword(password, userRecord.passwordHash))) {
         return renderInvalidCredentials('Invalid email or password.');
       }
 
@@ -934,6 +1192,7 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
         expiresAt: new Date(Date.now() + AUTH_CODE_TTL_SECONDS * 1000),
       });
 
+      clearOAuthCsrfCookie(c);
       const target = new URL(redirectUri);
       target.searchParams.set('code', code);
       if (state) {
@@ -953,7 +1212,7 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
       c.header('Cache-Control', 'no-store');
       c.header('Pragma', 'no-cache');
 
-      let bodyRecord: Record<string, string> = {};
+      const bodyRecord: Record<string, string> = {};
       const contentType = c.req.header('content-type')?.toLowerCase() ?? '';
       try {
         if (contentType.includes('application/json')) {
@@ -1014,13 +1273,9 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
         return rejectToken(401, 'invalid_client', 'client_id is required.', 'missing_client_id');
       }
 
-      const { dcrIdKey, dcrSecretKey, codeKey, rtBindKey } = getKeys();
-      const client = resolveClient(
-        clientId,
-        dcrIdKey,
-        dcrSecretKey,
-        getStaticClient(),
-      );
+      const keySets = getKeySets();
+      const { rtBindKey, atBindKey } = keySets[0];
+      const client = resolveClient(clientId, keySets, getStaticClient());
       if (!client) {
         return rejectToken(401, 'invalid_client', 'Unknown OAuth client_id.', 'unknown_client_id');
       }
@@ -1033,25 +1288,38 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
           return rejectToken(401, 'invalid_client', 'Invalid client_secret.', 'invalid_client_secret');
         }
       }
-      const issueTokenPair = async (userId: string, scope: string) => {
-        const accessToken = `${OAUTH_ACCESS_TOKEN_PREFIX}${generateSessionToken()}`;
+      const issueTokenPair = async (
+        userId: string,
+        scopes: readonly McpScope[],
+        existingFamilyId?: string,
+      ) => {
+        const familyId = existingFamilyId ?? randomBytes(8).toString('hex');
+        const scopeCode = encodeScopeCode(scopes);
+        const rawAccess = generateSessionToken();
+        const atBinding = computeHmacTag(
+          atBindKey,
+          `${scopeCode}:${rawAccess}`,
+          24,
+        );
+        const accessToken = `${OAUTH_ACCESS_TOKEN_PREFIX}${rawAccess}.${scopeCode}.${atBinding}`;
+
         const rawRefresh = generateSessionToken();
         const rtBinding = computeHmacTag(
           rtBindKey,
-          `${client.clientId}:${rawRefresh}`,
+          `${client.clientId}:${scopeCode}:${familyId}:${rawRefresh}`,
           24,
         );
-        const refreshToken = `${OAUTH_REFRESH_TOKEN_PREFIX}${rawRefresh}.${rtBinding}`;
+        const refreshToken = `${OAUTH_REFRESH_TOKEN_PREFIX}${rawRefresh}.${scopeCode}.${familyId}.${rtBinding}`;
 
         await Promise.all([
           deps.authRepo.createSession({
-            sessionId: `mcp-at-${randomUUID()}`,
+            sessionId: `mcp-fam-${familyId}-at-${randomUUID()}`,
             userId,
             tokenHash: hashSessionToken(accessToken),
             expiresAt: new Date(Date.now() + ACCESS_TOKEN_TTL_SECONDS * 1000),
           }),
           deps.authRepo.createSession({
-            sessionId: `mcp-rt-${randomUUID()}`,
+            sessionId: `mcp-fam-${familyId}-rt-${randomUUID()}`,
             userId,
             tokenHash: hashSessionToken(refreshToken),
             expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000),
@@ -1063,7 +1331,7 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
           token_type: 'Bearer',
           expires_in: ACCESS_TOKEN_TTL_SECONDS,
           refresh_token: refreshToken,
-          scope: scope || DEFAULT_SCOPES.join(' '),
+          scope: scopes.join(' '),
         });
       };
 
@@ -1081,12 +1349,16 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
           );
         }
 
-        const payload = verifyJsonToken(
-          codeKey,
-          code,
-          OAUTH_CODE_TOKEN_PREFIX,
-          authCodePayloadSchema,
-        );
+        let payload: z.infer<typeof authCodePayloadSchema> | null = null;
+        for (const keys of keySets) {
+          payload = verifyJsonToken(
+            keys.codeKey,
+            code,
+            OAUTH_CODE_TOKEN_PREFIX,
+            authCodePayloadSchema,
+          );
+          if (payload) break;
+        }
         const nowSec = Math.floor(Date.now() / 1000);
         if (
           !payload ||
@@ -1114,7 +1386,17 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
           );
         }
 
-        const codeSession = await deps.authRepo.verifySessionTokenHash(
+        const grantedScopes = parseMcpScopes(payload.scope);
+        if (!grantedScopes) {
+          return rejectToken(
+            400,
+            'invalid_grant',
+            'Authorization code contains invalid scope.',
+            'invalid_code_scope',
+          );
+        }
+
+        const codeSession = await deps.authRepo.consumeSessionTokenHash(
           hashSessionToken(code),
         );
         if (!codeSession || codeSession.user.id !== payload.userId) {
@@ -1126,11 +1408,7 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
           );
         }
 
-        await deps.authRepo.revokeSession(
-          codeSession.sessionId,
-          codeSession.user.id,
-        );
-        return issueTokenPair(codeSession.user.id, payload.scope);
+        return issueTokenPair(codeSession.user.id, grantedScopes);
       }
 
       if (grantType === 'refresh_token') {
@@ -1146,8 +1424,8 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
         }
 
         const body = refreshToken.slice(OAUTH_REFRESH_TOKEN_PREFIX.length);
-        const dotIdx = body.lastIndexOf('.');
-        if (dotIdx <= 0) {
+        const parts = body.split('.');
+        if (parts.length !== 4) {
           return c.json(
             {
               error: 'invalid_grant',
@@ -1156,14 +1434,31 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
             400,
           );
         }
-        const rawRefresh = body.slice(0, dotIdx);
-        const sig = body.slice(dotIdx + 1);
-        const expectedSig = computeHmacTag(
-          rtBindKey,
-          `${client.clientId}:${rawRefresh}`,
-          24,
-        );
-        if (!timingSafeEqualStrings(sig, expectedSig)) {
+        const [rawRefresh, scopeCode, familyId, sig] = parts;
+        const scopes = decodeScopeCode(scopeCode);
+        if (!rawRefresh || !scopes || !FAMILY_ID_REGEX.test(familyId) || !sig) {
+          return c.json(
+            {
+              error: 'invalid_grant',
+              error_description: 'Invalid refresh_token format.',
+            },
+            400,
+          );
+        }
+
+        let validBinding = false;
+        for (const keys of keySets) {
+          const expectedSig = computeHmacTag(
+            keys.rtBindKey,
+            `${client.clientId}:${scopeCode}:${familyId}:${rawRefresh}`,
+            24,
+          );
+          if (timingSafeEqualStrings(sig, expectedSig)) {
+            validBinding = true;
+            break;
+          }
+        }
+        if (!validBinding) {
           return c.json(
             {
               error: 'invalid_grant',
@@ -1173,10 +1468,26 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
           );
         }
 
-        const rtSession = await deps.authRepo.verifySessionTokenHash(
-          hashSessionToken(refreshToken),
-        );
+        const rtTokenHash = hashSessionToken(refreshToken);
+        const rtSession = await deps.authRepo.consumeSessionTokenHash(rtTokenHash);
         if (!rtSession) {
+          const priorOwner = await deps.authRepo.findSessionOwnerByTokenHash(
+            rtTokenHash,
+          );
+          if (
+            priorOwner &&
+            priorOwner.revokedAt !== null &&
+            priorOwner.sessionId.startsWith(`mcp-fam-${familyId}-rt-`)
+          ) {
+            await deps.authRepo.revokeSessionsByIdPrefix(
+              priorOwner.userId,
+              `mcp-fam-${familyId}-`,
+            );
+            logWarn('mcp_oauth_refresh_reuse_detected', {
+              userId: priorOwner.userId,
+              familyId,
+            });
+          }
           return c.json(
             {
               error: 'invalid_grant',
@@ -1186,8 +1497,7 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
           );
         }
 
-        await deps.authRepo.revokeSession(rtSession.sessionId, rtSession.user.id);
-        return issueTokenPair(rtSession.user.id, DEFAULT_SCOPES.join(' '));
+        return issueTokenPair(rtSession.user.id, scopes, familyId);
       }
 
       return c.json(

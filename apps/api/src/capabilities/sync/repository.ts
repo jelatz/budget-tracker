@@ -1,12 +1,14 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   applySyncMutations,
   createInitialSyncDataState,
+  MoneyRangeError,
   normalizeCommitmentKind,
   syncDataStateSchema,
   type SyncDataState,
   type SyncMutation,
 } from '@repo/contracts';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   getMoneyCipher,
   type MoneyCipher,
@@ -80,11 +82,23 @@ function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
   return chunks;
 }
 
-export async function loadUserSyncStateInTx(
+export interface SyncStateMeta {
+  state: SyncDataState;
+  txSortOrderById: Map<string, number>;
+  minTxSortOrder: number;
+}
+
+export interface SaveSyncStateDiffOptions {
+  previousState: SyncDataState;
+  txSortOrderById?: ReadonlyMap<string, number>;
+  minTxSortOrder?: number;
+}
+
+export async function loadUserSyncStateWithMetaInTx(
   db: DbOrTx,
   userId: string,
   cipher: MoneyCipher = getMoneyCipher(),
-): Promise<SyncDataState> {
+): Promise<SyncStateMeta> {
   const [
     settingsRows,
     accountRows,
@@ -108,7 +122,7 @@ export async function loadUserSyncStateInTx(
       .select()
       .from(transactions)
       .where(eq(transactions.userId, userId))
-      .orderBy(asc(transactions.sortOrder)),
+      .orderBy(asc(transactions.sortOrder), desc(transactions.createdAt)),
     db
       .select()
       .from(recurringCommitments)
@@ -121,16 +135,30 @@ export async function loadUserSyncStateInTx(
       .orderBy(asc(incomeSources.sortOrder)),
   ]);
 
+  const txSortOrderById = new Map<string, number>();
+  let minTxSortOrder = 0;
+  for (let i = 0; i < txRows.length; i++) {
+    const row = txRows[i];
+    txSortOrderById.set(row.id, row.sortOrder);
+    if (i === 0 || row.sortOrder < minTxSortOrder) {
+      minTxSortOrder = row.sortOrder;
+    }
+  }
+
   const settings = settingsRows[0];
   if (!settings) {
-    return createInitialSyncDataState();
+    return {
+      state: createInitialSyncDataState(),
+      txSortOrderById,
+      minTxSortOrder,
+    };
   }
 
   const accountTypeMap = new Map(
     accountRows.map((a) => [a.id, a.accountType] as const),
   );
 
-  return syncDataStateSchema.parse({
+  const state = syncDataStateSchema.parse({
     accounts: accountRows.map((a) => ({
       id: a.id,
       name: a.name,
@@ -340,6 +368,44 @@ export async function loadUserSyncStateInTx(
       ...(src.notes ? { notes: src.notes } : {}),
     })),
   });
+
+  return { state, txSortOrderById, minTxSortOrder };
+}
+
+export async function loadUserSyncStateInTx(
+  db: DbOrTx,
+  userId: string,
+  cipher: MoneyCipher = getMoneyCipher(),
+): Promise<SyncDataState> {
+  const { state } = await loadUserSyncStateWithMetaInTx(db, userId, cipher);
+  return state;
+}
+
+function collectDeletedIds<T extends { id: string }>(
+  previous: readonly T[],
+  next: readonly T[],
+): string[] {
+  const nextIds = new Set(next.map((item) => item.id));
+  return previous.filter((item) => !nextIds.has(item.id)).map((item) => item.id);
+}
+
+function collectChangedOrderedItems<T extends { id: string }>(
+  previous: readonly T[],
+  next: readonly T[],
+): Array<{ item: T; sortOrder: number }> {
+  const prevById = new Map<string, { item: T; sortOrder: number }>();
+  for (let i = 0; i < previous.length; i++) {
+    prevById.set(previous[i].id, { item: previous[i], sortOrder: i });
+  }
+  const changed: Array<{ item: T; sortOrder: number }> = [];
+  for (let i = 0; i < next.length; i++) {
+    const item = next[i];
+    const prev = prevById.get(item.id);
+    if (!prev || prev.sortOrder !== i || !isDeepStrictEqual(prev.item, item)) {
+      changed.push({ item, sortOrder: i });
+    }
+  }
+  return changed;
 }
 
 export async function saveUserSyncStateInTx(
@@ -347,117 +413,244 @@ export async function saveUserSyncStateInTx(
   userId: string,
   state: SyncDataState,
   cipher: MoneyCipher = getMoneyCipher(),
+  diffOptions?: SaveSyncStateDiffOptions,
 ): Promise<void> {
-  const encryptedMonthlyBudgetMinor = cipher.encrypt(
-    state.smartDefaults.monthlyBudgetMinor,
-    {
-      userId,
-      table: 'user_settings',
-      rowId: userId,
-      column: 'monthly_budget_minor',
-    },
-  );
-  await tx
-    .insert(userSettings)
-    .values({
-      userId,
-      lastAccountId: state.smartDefaults.lastAccountId,
-      lastTransferToAccountId:
-        state.smartDefaults.lastTransferToAccountId ?? null,
-      recentMerchants: state.smartDefaults.recentMerchants,
-      monthlyBudgetMinor: encryptedMonthlyBudgetMinor,
-    })
-    .onConflictDoUpdate({
-      target: userSettings.userId,
-      set: {
+  const prev = diffOptions?.previousState;
+
+  if (!prev || !isDeepStrictEqual(prev.smartDefaults, state.smartDefaults)) {
+    const encryptedMonthlyBudgetMinor = cipher.encrypt(
+      state.smartDefaults.monthlyBudgetMinor,
+      {
+        userId,
+        table: 'user_settings',
+        rowId: userId,
+        column: 'monthly_budget_minor',
+      },
+    );
+    await tx
+      .insert(userSettings)
+      .values({
+        userId,
         lastAccountId: state.smartDefaults.lastAccountId,
         lastTransferToAccountId:
           state.smartDefaults.lastTransferToAccountId ?? null,
         recentMerchants: state.smartDefaults.recentMerchants,
         monthlyBudgetMinor: encryptedMonthlyBudgetMinor,
-      },
-    });
+      })
+      .onConflictDoUpdate({
+        target: userSettings.userId,
+        set: {
+          lastAccountId: state.smartDefaults.lastAccountId,
+          lastTransferToAccountId:
+            state.smartDefaults.lastTransferToAccountId ?? null,
+          recentMerchants: state.smartDefaults.recentMerchants,
+          monthlyBudgetMinor: encryptedMonthlyBudgetMinor,
+        },
+      });
+  }
 
-  await tx.delete(transactions).where(eq(transactions.userId, userId));
-  await tx.delete(accounts).where(eq(accounts.userId, userId));
-  await tx.delete(categories).where(eq(categories.userId, userId));
-  await tx
-    .delete(recurringCommitments)
-    .where(eq(recurringCommitments.userId, userId));
-  await tx.delete(incomeSources).where(eq(incomeSources.userId, userId));
+  // Delete removed rows only (never wipe unchanged tables)
+  if (prev) {
+    const deletedTxIds = collectDeletedIds(prev.transactions, state.transactions);
+    for (const chunk of chunkArray(deletedTxIds, 200)) {
+      await tx
+        .delete(transactions)
+        .where(
+          and(eq(transactions.userId, userId), inArray(transactions.id, chunk)),
+        );
+    }
 
-  if (state.accounts.length > 0) {
-    for (const chunk of chunkArray(
-      state.accounts.map((a, index) => ({
-        userId,
-        id: a.id,
-        name: a.name,
-        accountType: a.accountType,
-        icon: a.icon,
-        color: a.color,
-        currency: a.currency,
-        balanceMinor: cipher.encrypt(a.balanceMinor, {
-          userId,
-          table: 'accounts',
-          rowId: a.id,
-          column: 'balance_minor',
-        }),
-        creditLimitMinor:
-          typeof a.creditLimitMinor === 'number'
-            ? cipher.encrypt(a.creditLimitMinor, {
-                userId,
-                table: 'accounts',
-                rowId: a.id,
-                column: 'credit_limit_minor',
-              })
-            : null,
-        monthlyPaymentTargetMinor:
-          typeof a.monthlyPaymentTargetMinor === 'number'
-            ? cipher.encrypt(a.monthlyPaymentTargetMinor, {
-                userId,
-                table: 'accounts',
-                rowId: a.id,
-                column: 'monthly_payment_target_minor',
-              })
-            : null,
-        statementDay: a.statementDay ?? null,
-        dueDay: a.dueDay ?? null,
-        dueWeekday: a.dueWeekday ?? null,
-        dueWeekdayOrdinal: a.dueWeekdayOrdinal ?? null,
-        dueStartDate: a.dueStartDate ?? null,
-        paidThroughPeriod: a.paidThroughPeriod ?? null,
-        previousPaidThroughPeriod: a.previousPaidThroughPeriod ?? null,
-        lastPaymentTransactionId: a.lastPaymentTransactionId ?? null,
-        lastPaymentInstallmentTxPrefix: a.lastPaymentInstallmentTxPrefix ?? null,
-        sortOrder: index,
-      })),
-      200,
-    )) {
-      await tx.insert(accounts).values(chunk);
+    const deletedAccountIds = collectDeletedIds(prev.accounts, state.accounts);
+    for (const chunk of chunkArray(deletedAccountIds, 200)) {
+      await tx
+        .delete(accounts)
+        .where(and(eq(accounts.userId, userId), inArray(accounts.id, chunk)));
+    }
+
+    const deletedCategoryIds = collectDeletedIds(prev.categories, state.categories);
+    for (const chunk of chunkArray(deletedCategoryIds, 200)) {
+      await tx
+        .delete(categories)
+        .where(and(eq(categories.userId, userId), inArray(categories.id, chunk)));
+    }
+
+    const deletedCommitmentIds = collectDeletedIds(
+      prev.recurringCommitments,
+      state.recurringCommitments,
+    );
+    for (const chunk of chunkArray(deletedCommitmentIds, 200)) {
+      await tx
+        .delete(recurringCommitments)
+        .where(
+          and(
+            eq(recurringCommitments.userId, userId),
+            inArray(recurringCommitments.id, chunk),
+          ),
+        );
+    }
+
+    const deletedIncomeSourceIds = collectDeletedIds(
+      prev.incomeSources,
+      state.incomeSources,
+    );
+    for (const chunk of chunkArray(deletedIncomeSourceIds, 200)) {
+      await tx
+        .delete(incomeSources)
+        .where(
+          and(
+            eq(incomeSources.userId, userId),
+            inArray(incomeSources.id, chunk),
+          ),
+        );
     }
   }
 
-  if (state.categories.length > 0) {
-    for (const chunk of chunkArray(
-      state.categories.map((c) => ({
+  // Accounts: upsert only new/modified rows
+  const accountsToUpsert = prev
+    ? collectChangedOrderedItems(prev.accounts, state.accounts)
+    : state.accounts.map((item, sortOrder) => ({ item, sortOrder }));
+  for (const chunk of chunkArray(
+    accountsToUpsert.map(({ item: a, sortOrder }) => ({
+      userId,
+      id: a.id,
+      name: a.name,
+      accountType: a.accountType,
+      icon: a.icon,
+      color: a.color,
+      currency: a.currency,
+      balanceMinor: cipher.encrypt(a.balanceMinor, {
         userId,
-        id: c.id,
-        name: c.name,
-        type: c.type,
-        icon: c.icon,
-        color: c.color,
-        usageCount: c.usageCount,
-        defaultOrder: c.defaultOrder,
-        isCustom: c.isCustom,
-      })),
-      200,
-    )) {
-      await tx.insert(categories).values(chunk);
-    }
+        table: 'accounts',
+        rowId: a.id,
+        column: 'balance_minor',
+      }),
+      creditLimitMinor:
+        typeof a.creditLimitMinor === 'number'
+          ? cipher.encrypt(a.creditLimitMinor, {
+              userId,
+              table: 'accounts',
+              rowId: a.id,
+              column: 'credit_limit_minor',
+            })
+          : null,
+      monthlyPaymentTargetMinor:
+        typeof a.monthlyPaymentTargetMinor === 'number'
+          ? cipher.encrypt(a.monthlyPaymentTargetMinor, {
+              userId,
+              table: 'accounts',
+              rowId: a.id,
+              column: 'monthly_payment_target_minor',
+            })
+          : null,
+      statementDay: a.statementDay ?? null,
+      dueDay: a.dueDay ?? null,
+      dueWeekday: a.dueWeekday ?? null,
+      dueWeekdayOrdinal: a.dueWeekdayOrdinal ?? null,
+      dueStartDate: a.dueStartDate ?? null,
+      paidThroughPeriod: a.paidThroughPeriod ?? null,
+      previousPaidThroughPeriod: a.previousPaidThroughPeriod ?? null,
+      lastPaymentTransactionId: a.lastPaymentTransactionId ?? null,
+      lastPaymentInstallmentTxPrefix: a.lastPaymentInstallmentTxPrefix ?? null,
+      sortOrder,
+    })),
+    200,
+  )) {
+    await tx
+      .insert(accounts)
+      .values(chunk)
+      .onConflictDoUpdate({
+        target: [accounts.userId, accounts.id],
+        set: {
+          name: sql`excluded.name`,
+          accountType: sql`excluded.account_type`,
+          icon: sql`excluded.icon`,
+          color: sql`excluded.color`,
+          currency: sql`excluded.currency`,
+          balanceMinor: sql`excluded.balance_minor`,
+          creditLimitMinor: sql`excluded.credit_limit_minor`,
+          monthlyPaymentTargetMinor: sql`excluded.monthly_payment_target_minor`,
+          statementDay: sql`excluded.statement_day`,
+          dueDay: sql`excluded.due_day`,
+          dueWeekday: sql`excluded.due_weekday`,
+          dueWeekdayOrdinal: sql`excluded.due_weekday_ordinal`,
+          dueStartDate: sql`excluded.due_start_date`,
+          paidThroughPeriod: sql`excluded.paid_through_period`,
+          previousPaidThroughPeriod: sql`excluded.previous_paid_through_period`,
+          lastPaymentTransactionId: sql`excluded.last_payment_transaction_id`,
+          lastPaymentInstallmentTxPrefix: sql`excluded.last_payment_installment_tx_prefix`,
+          sortOrder: sql`excluded.sort_order`,
+        },
+      });
   }
 
-  if (state.transactions.length > 0) {
-    const txValues = state.transactions.map((t, index) => ({
+  // Categories: upsert only new/modified rows
+  const prevCategoriesById = prev
+    ? new Map(prev.categories.map((c) => [c.id, c] as const))
+    : null;
+  const categoriesToUpsert = prevCategoriesById
+    ? state.categories.filter((c) => {
+        const prevCat = prevCategoriesById.get(c.id);
+        return !prevCat || !isDeepStrictEqual(prevCat, c);
+      })
+    : state.categories;
+  for (const chunk of chunkArray(
+    categoriesToUpsert.map((c) => ({
+      userId,
+      id: c.id,
+      name: c.name,
+      type: c.type,
+      icon: c.icon,
+      color: c.color,
+      usageCount: c.usageCount,
+      defaultOrder: c.defaultOrder,
+      isCustom: c.isCustom,
+    })),
+    200,
+  )) {
+    await tx
+      .insert(categories)
+      .values(chunk)
+      .onConflictDoUpdate({
+        target: [categories.userId, categories.id],
+        set: {
+          name: sql`excluded.name`,
+          type: sql`excluded.type`,
+          icon: sql`excluded.icon`,
+          color: sql`excluded.color`,
+          usageCount: sql`excluded.usage_count`,
+          defaultOrder: sql`excluded.default_order`,
+          isCustom: sql`excluded.is_custom`,
+        },
+      });
+  }
+
+  // Transactions: preserve existing sortOrder; prepend new rows before minTxSortOrder
+  const txSortOrderById = diffOptions?.txSortOrderById;
+  const minTxSortOrder = diffOptions?.minTxSortOrder ?? 0;
+  const prevTxById = prev
+    ? new Map(prev.transactions.map((t) => [t.id, t] as const))
+    : null;
+  const newTxIds = prevTxById
+    ? state.transactions.filter((t) => !prevTxById.has(t.id)).map((t) => t.id)
+    : [];
+  const newTxSortOrder = new Map<string, number>();
+  for (let i = 0; i < newTxIds.length; i++) {
+    newTxSortOrder.set(newTxIds[i], minTxSortOrder - newTxIds.length + i);
+  }
+
+  const txValues: Array<typeof transactions.$inferInsert> = [];
+  for (let i = 0; i < state.transactions.length; i++) {
+    const t = state.transactions[i];
+    if (prevTxById) {
+      const prevTx = prevTxById.get(t.id);
+      if (prevTx && isDeepStrictEqual(prevTx, t)) {
+        continue;
+      }
+    }
+    const sortOrder = prevTxById
+      ? (txSortOrderById?.get(t.id) ?? newTxSortOrder.get(t.id) ?? i)
+      : i;
+    txValues.push({
       userId,
       id: t.id,
       type: t.type,
@@ -477,119 +670,202 @@ export async function saveUserSyncStateInTx(
       note: t.note ?? null,
       occurredAt: new Date(t.occurredAt),
       createdAt: new Date(t.createdAt),
-      sortOrder: index,
-    }));
-    for (const chunk of chunkArray(txValues, 200)) {
-      await tx.insert(transactions).values(chunk);
-    }
+      sortOrder,
+    });
+  }
+  for (const chunk of chunkArray(txValues, 200)) {
+    await tx
+      .insert(transactions)
+      .values(chunk)
+      .onConflictDoUpdate({
+        target: [transactions.userId, transactions.id],
+        set: {
+          type: sql`excluded.type`,
+          amountMinor: sql`excluded.amount_minor`,
+          currency: sql`excluded.currency`,
+          accountId: sql`excluded.account_id`,
+          toAccountId: sql`excluded.to_account_id`,
+          categoryId: sql`excluded.category_id`,
+          incomeSourceId: sql`excluded.income_source_id`,
+          commitmentId: sql`excluded.commitment_id`,
+          merchant: sql`excluded.merchant`,
+          note: sql`excluded.note`,
+          occurredAt: sql`excluded.occurred_at`,
+          createdAt: sql`excluded.created_at`,
+          sortOrder: sql`excluded.sort_order`,
+        },
+      });
   }
 
-  if (state.recurringCommitments.length > 0) {
-    for (const chunk of chunkArray(
-      state.recurringCommitments.map((rc, index) => ({
+  // Recurring commitments: upsert only new/modified rows
+  const commitmentsToUpsert = prev
+    ? collectChangedOrderedItems(
+        prev.recurringCommitments,
+        state.recurringCommitments,
+      )
+    : state.recurringCommitments.map((item, sortOrder) => ({ item, sortOrder }));
+  for (const chunk of chunkArray(
+    commitmentsToUpsert.map(({ item: rc, sortOrder }) => ({
+      userId,
+      id: rc.id,
+      name: rc.name,
+      kind: rc.kind,
+      amountMinor: cipher.encrypt(rc.amountMinor, {
         userId,
-        id: rc.id,
-        name: rc.name,
-        kind: rc.kind,
-        amountMinor: cipher.encrypt(rc.amountMinor, {
-          userId,
-          table: 'recurring_commitments',
-          rowId: rc.id,
-          column: 'amount_minor',
-        }),
-        currency: rc.currency,
-        accountId: rc.accountId,
-        categoryId: rc.categoryId,
-        frequency: rc.frequency,
-        dueDay: rc.dueDay,
-        dueLabel: rc.dueLabel ?? null,
-        nextDueDate: rc.nextDueDate ?? null,
-        previousNextDueDate: rc.previousNextDueDate ?? null,
-        isAutoPaid: rc.isAutoPaid,
-        isActive: rc.isActive,
-        totalInstallments: rc.totalInstallments ?? null,
-        paidInstallments: rc.paidInstallments,
-        lastPaidPeriod: rc.lastPaidPeriod ?? null,
-        previousLastPaidPeriod: rc.previousLastPaidPeriod ?? null,
-        lastPaidCycles: rc.lastPaidCycles ?? null,
-        lastPaidTransactionId: rc.lastPaidTransactionId ?? null,
-        advanceCreditMinor:
-          rc.advanceCreditMinor > 0
-            ? cipher.encrypt(rc.advanceCreditMinor, {
-                userId,
-                table: 'recurring_commitments',
-                rowId: rc.id,
-                column: 'advance_credit_minor',
-              })
-            : null,
-        previousAdvanceCreditMinor:
-          typeof rc.previousAdvanceCreditMinor === 'number'
-            ? cipher.encrypt(rc.previousAdvanceCreditMinor, {
-                userId,
-                table: 'recurring_commitments',
-                rowId: rc.id,
-                column: 'previous_advance_credit_minor',
-              })
-            : null,
-        lastAdvanceTransactionId: rc.lastAdvanceTransactionId ?? null,
-        lastAdvanceAmountMinor:
-          typeof rc.lastAdvanceAmountMinor === 'number'
-            ? cipher.encrypt(rc.lastAdvanceAmountMinor, {
-                userId,
-                table: 'recurring_commitments',
-                rowId: rc.id,
-                column: 'last_advance_amount_minor',
-              })
-            : null,
-        notes: rc.notes ?? null,
-        sortOrder: index,
-      })),
-      200,
-    )) {
-      await tx.insert(recurringCommitments).values(chunk);
-    }
+        table: 'recurring_commitments',
+        rowId: rc.id,
+        column: 'amount_minor',
+      }),
+      currency: rc.currency,
+      accountId: rc.accountId,
+      categoryId: rc.categoryId,
+      frequency: rc.frequency,
+      dueDay: rc.dueDay,
+      dueLabel: rc.dueLabel ?? null,
+      nextDueDate: rc.nextDueDate ?? null,
+      previousNextDueDate: rc.previousNextDueDate ?? null,
+      isAutoPaid: rc.isAutoPaid,
+      isActive: rc.isActive,
+      totalInstallments: rc.totalInstallments ?? null,
+      paidInstallments: rc.paidInstallments,
+      lastPaidPeriod: rc.lastPaidPeriod ?? null,
+      previousLastPaidPeriod: rc.previousLastPaidPeriod ?? null,
+      lastPaidCycles: rc.lastPaidCycles ?? null,
+      lastPaidTransactionId: rc.lastPaidTransactionId ?? null,
+      advanceCreditMinor:
+        rc.advanceCreditMinor > 0
+          ? cipher.encrypt(rc.advanceCreditMinor, {
+              userId,
+              table: 'recurring_commitments',
+              rowId: rc.id,
+              column: 'advance_credit_minor',
+            })
+          : null,
+      previousAdvanceCreditMinor:
+        typeof rc.previousAdvanceCreditMinor === 'number'
+          ? cipher.encrypt(rc.previousAdvanceCreditMinor, {
+              userId,
+              table: 'recurring_commitments',
+              rowId: rc.id,
+              column: 'previous_advance_credit_minor',
+            })
+          : null,
+      lastAdvanceTransactionId: rc.lastAdvanceTransactionId ?? null,
+      lastAdvanceAmountMinor:
+        typeof rc.lastAdvanceAmountMinor === 'number'
+          ? cipher.encrypt(rc.lastAdvanceAmountMinor, {
+              userId,
+              table: 'recurring_commitments',
+              rowId: rc.id,
+              column: 'last_advance_amount_minor',
+            })
+          : null,
+      notes: rc.notes ?? null,
+      sortOrder,
+    })),
+    200,
+  )) {
+    await tx
+      .insert(recurringCommitments)
+      .values(chunk)
+      .onConflictDoUpdate({
+        target: [recurringCommitments.userId, recurringCommitments.id],
+        set: {
+          name: sql`excluded.name`,
+          kind: sql`excluded.kind`,
+          amountMinor: sql`excluded.amount_minor`,
+          currency: sql`excluded.currency`,
+          accountId: sql`excluded.account_id`,
+          categoryId: sql`excluded.category_id`,
+          frequency: sql`excluded.frequency`,
+          dueDay: sql`excluded.due_day`,
+          dueLabel: sql`excluded.due_label`,
+          nextDueDate: sql`excluded.next_due_date`,
+          previousNextDueDate: sql`excluded.previous_next_due_date`,
+          isAutoPaid: sql`excluded.is_auto_paid`,
+          isActive: sql`excluded.is_active`,
+          totalInstallments: sql`excluded.total_installments`,
+          paidInstallments: sql`excluded.paid_installments`,
+          lastPaidPeriod: sql`excluded.last_paid_period`,
+          previousLastPaidPeriod: sql`excluded.previous_last_paid_period`,
+          lastPaidCycles: sql`excluded.last_paid_cycles`,
+          lastPaidTransactionId: sql`excluded.last_paid_transaction_id`,
+          advanceCreditMinor: sql`excluded.advance_credit_minor`,
+          previousAdvanceCreditMinor: sql`excluded.previous_advance_credit_minor`,
+          lastAdvanceTransactionId: sql`excluded.last_advance_transaction_id`,
+          lastAdvanceAmountMinor: sql`excluded.last_advance_amount_minor`,
+          notes: sql`excluded.notes`,
+          sortOrder: sql`excluded.sort_order`,
+        },
+      });
   }
 
-  if (state.incomeSources.length > 0) {
-    for (const chunk of chunkArray(
-      state.incomeSources.map((src, index) => ({
+  // Income sources: upsert only new/modified rows
+  const incomeSourcesToUpsert = prev
+    ? collectChangedOrderedItems(prev.incomeSources, state.incomeSources)
+    : state.incomeSources.map((item, sortOrder) => ({ item, sortOrder }));
+  for (const chunk of chunkArray(
+    incomeSourcesToUpsert.map(({ item: src, sortOrder }) => ({
+      userId,
+      id: src.id,
+      name: src.name,
+      expectedMonthlyMinor: cipher.encrypt(src.expectedMonthlyMinor, {
         userId,
-        id: src.id,
-        name: src.name,
-        expectedMonthlyMinor: cipher.encrypt(src.expectedMonthlyMinor, {
-          userId,
-          table: 'income_sources',
-          rowId: src.id,
-          column: 'expected_monthly_minor',
-        }),
-        typicalPayoutMinor:
-          typeof src.typicalPayoutMinor === 'number'
-            ? cipher.encrypt(src.typicalPayoutMinor, {
-                userId,
-                table: 'income_sources',
-                rowId: src.id,
-                column: 'typical_payout_minor',
-              })
-            : null,
-        currency: src.currency,
-        accountId: src.accountId,
-        categoryId: src.categoryId,
-        paySchedule: src.paySchedule,
-        payDays: src.payDays ?? null,
-        weekday: src.weekday ?? null,
-        weekdayOrdinals: src.weekdayOrdinals ?? null,
-        monthlyPayDay: src.monthlyPayDay ?? null,
-        anchorDate: src.anchorDate ?? null,
-        payDaysLabel: src.payDaysLabel ?? null,
-        color: src.color,
-        isActive: src.isActive,
-        notes: src.notes ?? null,
-        sortOrder: index,
-      })),
-      200,
-    )) {
-      await tx.insert(incomeSources).values(chunk);
-    }
+        table: 'income_sources',
+        rowId: src.id,
+        column: 'expected_monthly_minor',
+      }),
+      typicalPayoutMinor:
+        typeof src.typicalPayoutMinor === 'number'
+          ? cipher.encrypt(src.typicalPayoutMinor, {
+              userId,
+              table: 'income_sources',
+              rowId: src.id,
+              column: 'typical_payout_minor',
+            })
+          : null,
+      currency: src.currency,
+      accountId: src.accountId,
+      categoryId: src.categoryId,
+      paySchedule: src.paySchedule,
+      payDays: src.payDays ?? null,
+      weekday: src.weekday ?? null,
+      weekdayOrdinals: src.weekdayOrdinals ?? null,
+      monthlyPayDay: src.monthlyPayDay ?? null,
+      anchorDate: src.anchorDate ?? null,
+      payDaysLabel: src.payDaysLabel ?? null,
+      color: src.color,
+      isActive: src.isActive,
+      notes: src.notes ?? null,
+      sortOrder,
+    })),
+    200,
+  )) {
+    await tx
+      .insert(incomeSources)
+      .values(chunk)
+      .onConflictDoUpdate({
+        target: [incomeSources.userId, incomeSources.id],
+        set: {
+          name: sql`excluded.name`,
+          expectedMonthlyMinor: sql`excluded.expected_monthly_minor`,
+          typicalPayoutMinor: sql`excluded.typical_payout_minor`,
+          currency: sql`excluded.currency`,
+          accountId: sql`excluded.account_id`,
+          categoryId: sql`excluded.category_id`,
+          paySchedule: sql`excluded.pay_schedule`,
+          payDays: sql`excluded.pay_days`,
+          weekday: sql`excluded.weekday`,
+          weekdayOrdinals: sql`excluded.weekday_ordinals`,
+          monthlyPayDay: sql`excluded.monthly_pay_day`,
+          anchorDate: sql`excluded.anchor_date`,
+          payDaysLabel: sql`excluded.pay_days_label`,
+          color: sql`excluded.color`,
+          isActive: sql`excluded.is_active`,
+          notes: sql`excluded.notes`,
+          sortOrder: sql`excluded.sort_order`,
+        },
+      });
   }
 }
 
@@ -643,7 +919,11 @@ export function createPgSyncRepository(
           throw new AppError('UNAUTHORIZED', 'Account not found.');
         }
 
-        const currentState = await loadUserSyncStateInTx(tx, userId, cipher);
+        const {
+          state: currentState,
+          txSortOrderById,
+          minTxSortOrder,
+        } = await loadUserSyncStateWithMetaInTx(tx, userId, cipher);
         if (mutations.length === 0) {
           return {
             revision: userRow.stateRevision,
@@ -693,10 +973,22 @@ export function createPgSyncRepository(
           );
         }
 
-        const nextState = applySyncMutations(currentState, newMutations);
+        let nextState: SyncDataState;
+        try {
+          nextState = applySyncMutations(currentState, newMutations);
+        } catch (error: unknown) {
+          if (error instanceof MoneyRangeError) {
+            throw new AppError('VALIDATION_ERROR', error.message);
+          }
+          throw error;
+        }
         const nextRevision = userRow.stateRevision + 1;
 
-        await saveUserSyncStateInTx(tx, userId, nextState, cipher);
+        await saveUserSyncStateInTx(tx, userId, nextState, cipher, {
+          previousState: currentState,
+          txSortOrderById,
+          minTxSortOrder,
+        });
 
         for (const chunk of chunkArray(
           newMutations.map((m) => ({

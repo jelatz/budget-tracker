@@ -76,6 +76,39 @@ function isLoopbackUrl(rawUrl: string): boolean {
   }
 }
 
+const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
+
+function assertSafeApiBaseUrl(url: string): string {
+  const normalized = url.replace(/\/+$/, '');
+  const isProd =
+    typeof __DEV__ !== 'undefined'
+      ? !__DEV__
+      : process.env.NODE_ENV === 'production';
+  if (isProd) {
+    let parsed: URL;
+    try {
+      parsed = new URL(normalized);
+    } catch {
+      throw new ApiClientError('Production API URL must use https://.', {
+        status: 0,
+        code: 'CONFIG_ERROR',
+        isNetworkError: false,
+      });
+    }
+    const isSafe =
+      parsed.protocol === 'https:' ||
+      (parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname));
+    if (!isSafe) {
+      throw new ApiClientError('Production API URL must use https://.', {
+        status: 0,
+        code: 'CONFIG_ERROR',
+        isNetworkError: false,
+      });
+    }
+  }
+  return normalized;
+}
+
 export function getApiBaseUrl(): string {
   const envUrl = process.env.EXPO_PUBLIC_API_URL;
   const extraApiUrl = Constants.expoConfig?.extra?.apiUrl;
@@ -97,13 +130,13 @@ export function getApiBaseUrl(): string {
       isLoopbackUrl(raw) &&
       !isLoopbackHostname(window.location.hostname)
     ) {
-      return window.location.origin.replace(/\/+$/, '');
+      return assertSafeApiBaseUrl(window.location.origin);
     }
-    return raw.replace(/\/+$/, '');
+    return assertSafeApiBaseUrl(raw);
   }
 
   if (hasWebOrigin) {
-    return window.location.origin.replace(/\/+$/, '');
+    return assertSafeApiBaseUrl(window.location.origin);
   }
 
   throw new ApiClientError(
@@ -138,14 +171,32 @@ export async function apiFetch<T>(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
+  const shouldApplyTimeout = !init?.signal;
+  const timeoutController = shouldApplyTimeout ? new AbortController() : null;
+  let timedOut = false;
+  const timeoutId = timeoutController
+    ? setTimeout(() => {
+        timedOut = true;
+        timeoutController.abort();
+      }, DEFAULT_FETCH_TIMEOUT_MS)
+    : null;
+
   let response: Response;
   try {
     response = await fetch(`${baseUrl}${path}`, {
       credentials: 'include',
       ...init,
       headers,
+      signal: init?.signal ?? timeoutController?.signal,
     });
   } catch (error: unknown) {
+    if (timedOut) {
+      throw new ApiClientError('Request timed out. Please try again.', {
+        status: 0,
+        code: 'NETWORK_ERROR',
+        isNetworkError: true,
+      });
+    }
     const rawMessage =
       error instanceof Error && error.message ? error.message.trim() : '';
     const message =
@@ -160,9 +211,13 @@ export async function apiFetch<T>(
       code: 'NETWORK_ERROR',
       isNetworkError: true,
     });
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
   }
 
-  let jsonBody: unknown = null;
+  let jsonBody: unknown;
   try {
     jsonBody = await response.json();
   } catch (error: unknown) {

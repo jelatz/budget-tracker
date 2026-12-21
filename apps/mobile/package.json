@@ -8,9 +8,9 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "lint": "tsc --noEmit",
+    "lint": "eslint src",
     "typecheck": "tsc --noEmit",
-    "test": "echo 'test stub'"
+    "test": "vitest run"
   },
   "dependencies": {
     "@expo/ui": "~58.0.29",
@@ -49,6 +49,7 @@
   },
   "devDependencies": {
     "@types/react": "~19.3.0",
-    "typescript": "~6.0.3"
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.1"
   }
 }

@@ -1734,7 +1734,7 @@ export function computeSafeToSpend(params: {
   const safeToSpendMinor =
     totalLiquidBalanceMinor - debtOverview.dueBeforeNextPaydayMinor;
 
-  let daysUntilNextPayday = 1;
+  let daysUntilNextPayday: number;
   const parsedPayday = params.nextPaydayDate
     ? parseCalendarDate(params.nextPaydayDate)
     : null;

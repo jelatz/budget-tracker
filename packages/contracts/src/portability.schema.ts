@@ -229,11 +229,17 @@ export function normalizeBackupEnvelope(raw: unknown): unknown {
   };
 }
 
-function escapeCsvField(value: string | number | undefined | null): string {
+function escapeCsvField(
+  value: string | number | undefined | null,
+  options?: { numeric?: boolean },
+): string {
   if (value === undefined || value === null) {
     return '';
   }
-  const str = String(value);
+  let str = String(value);
+  if (!options?.numeric && /^\s*[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -285,7 +291,7 @@ export function serializeTransactionsToCsv(
     const row = [
       escapeCsvField(tx.occurredAt),
       escapeCsvField(tx.type),
-      escapeCsvField(decimalAmount),
+      escapeCsvField(decimalAmount, { numeric: true }),
       escapeCsvField(tx.currency ?? DEFAULT_CURRENCY),
       escapeCsvField(accountName),
       escapeCsvField(toAccountName),

@@ -30,33 +30,51 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   return false;
 }
 
+const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
+
 export function pickTextFile(
   accept: string,
 ): Promise<{ name: string; content: string } | null> {
   if (typeof document === 'undefined') {
     return Promise.resolve(null);
   }
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = accept;
+    let settled = false;
+    const finishResolve = (value: { name: string; content: string } | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const finishReject = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    input.addEventListener('cancel', () => finishResolve(null));
     input.onchange = (event: Event) => {
       const target = event.target as HTMLInputElement | null;
       const file = target?.files?.[0];
       if (!file) {
-        resolve(null);
+        finishResolve(null);
+        return;
+      }
+      if (file.size > MAX_IMPORT_FILE_BYTES) {
+        finishReject(new Error('Backup file exceeds the 5 MB size limit.'));
         return;
       }
       const reader = new FileReader();
       reader.onload = (loadEvent: ProgressEvent<FileReader>) => {
         const result = loadEvent.target?.result;
         if (typeof result === 'string') {
-          resolve({ name: file.name, content: result });
+          finishResolve({ name: file.name, content: result });
         } else {
-          resolve(null);
+          finishResolve(null);
         }
       };
-      reader.onerror = () => resolve(null);
+      reader.onerror = () => finishResolve(null);
       reader.readAsText(file);
     };
     input.click();

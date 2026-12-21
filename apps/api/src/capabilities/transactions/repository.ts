@@ -4,7 +4,7 @@ import {
   type ListTransactionsQuery,
   type Transaction,
 } from '@repo/contracts';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import {
   getMoneyCipher,
   type MoneyCipher,
@@ -13,10 +13,13 @@ import type { AppDatabase } from '../../core/db/client';
 import {
   accounts,
   categories,
+  recurringCommitments,
   transactions,
   users,
+  userSettings,
 } from '../../core/db/schema';
 import { AppError } from '../../core/errors';
+import type { DbOrTx } from '../sync/repository';
 
 export interface TransactionsRepository {
   listTransactions(
@@ -45,12 +48,54 @@ export interface TransactionsRepository {
   ): Promise<{ clearedCount: number; revision: number }>;
 }
 
-function clampMinor(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.max(
-    -MAX_SAFE_MONEY_MINOR,
-    Math.min(MAX_SAFE_MONEY_MINOR, Math.trunc(value)),
-  );
+function assertSafeBalanceMinor(value: number): number {
+  if (!Number.isSafeInteger(value) || Math.abs(value) > MAX_SAFE_MONEY_MINOR) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      'Account balance exceeds maximum supported limit.',
+    );
+  }
+  return value;
+}
+
+async function updateUserSmartDefaultsInTx(
+  tx: DbOrTx,
+  userId: string,
+  txData: Pick<Transaction, 'type' | 'accountId' | 'toAccountId' | 'merchant'>,
+): Promise<void> {
+  const settingsRows = await tx
+    .select()
+    .from(userSettings)
+    .where(eq(userSettings.userId, userId))
+    .limit(1);
+  const existing = settingsRows[0];
+  if (!existing) {
+    return;
+  }
+
+  let recentMerchants = Array.isArray(existing.recentMerchants)
+    ? [...existing.recentMerchants]
+    : [];
+  const merchantTrimmed = txData.merchant?.trim() ?? '';
+  if (merchantTrimmed.length > 0) {
+    const lower = merchantTrimmed.toLowerCase();
+    recentMerchants = [
+      merchantTrimmed,
+      ...recentMerchants.filter((m) => m.toLowerCase() !== lower),
+    ].slice(0, 12);
+  }
+
+  await tx
+    .update(userSettings)
+    .set({
+      lastAccountId: txData.accountId,
+      lastTransferToAccountId:
+        txData.type === 'TRANSFER' && txData.toAccountId
+          ? txData.toAccountId
+          : existing.lastTransferToAccountId,
+      recentMerchants,
+    })
+    .where(eq(userSettings.userId, userId));
 }
 
 function computeAccountDeltas(
@@ -253,7 +298,7 @@ export function createPgTransactionsRepository(
               rowId: accountId,
               column: 'balance_minor',
             });
-            const nextBalance = clampMinor(currentBalance + delta);
+            const nextBalance = assertSafeBalanceMinor(currentBalance + delta);
             await tx
               .update(accounts)
               .set({
@@ -267,6 +312,20 @@ export function createPgTransactionsRepository(
               .where(and(eq(accounts.userId, userId), eq(accounts.id, accountId)));
           }
         }
+
+        if (txData.categoryId) {
+          await tx
+            .update(categories)
+            .set({ usageCount: sql`${categories.usageCount} + 1` })
+            .where(
+              and(
+                eq(categories.userId, userId),
+                eq(categories.id, txData.categoryId),
+              ),
+            );
+        }
+
+        await updateUserSmartDefaultsInTx(tx, userId, txData);
 
         const nextRevision = Number(userRow.stateRevision) + 1;
         await tx
@@ -389,7 +448,7 @@ export function createPgTransactionsRepository(
               rowId: accId,
               column: 'balance_minor',
             });
-            const nextBalance = clampMinor(currentBalance + delta);
+            const nextBalance = assertSafeBalanceMinor(currentBalance + delta);
             await tx
               .update(accounts)
               .set({
@@ -403,6 +462,33 @@ export function createPgTransactionsRepository(
               .where(and(eq(accounts.userId, userId), eq(accounts.id, accId)));
           }
         }
+
+        if (existingTx.categoryId !== updatedTx.categoryId) {
+          if (existingTx.categoryId) {
+            await tx
+              .update(categories)
+              .set({ usageCount: sql`GREATEST(0, ${categories.usageCount} - 1)` })
+              .where(
+                and(
+                  eq(categories.userId, userId),
+                  eq(categories.id, existingTx.categoryId),
+                ),
+              );
+          }
+          if (updatedTx.categoryId) {
+            await tx
+              .update(categories)
+              .set({ usageCount: sql`${categories.usageCount} + 1` })
+              .where(
+                and(
+                  eq(categories.userId, userId),
+                  eq(categories.id, updatedTx.categoryId),
+                ),
+              );
+          }
+        }
+
+        await updateUserSmartDefaultsInTx(tx, userId, updatedTx);
 
         const nextRevision = Number(userRow.stateRevision) + 1;
         await tx
@@ -445,48 +531,138 @@ export function createPgTransactionsRepository(
         const reverseDeltas = computeAccountDeltas(existingTx, -1);
         const affectedAccountIds = Array.from(reverseDeltas.keys());
 
-        if (affectedAccountIds.length > 0) {
-          const matchedAccounts = await tx
-            .select()
-            .from(accounts)
+        const matchedAccounts = await tx
+          .select()
+          .from(accounts)
+          .where(
+            and(
+              eq(accounts.userId, userId),
+              affectedAccountIds.length > 0
+                ? or(
+                    inArray(accounts.id, affectedAccountIds),
+                    eq(accounts.lastPaymentTransactionId, transactionId),
+                  )
+                : eq(accounts.lastPaymentTransactionId, transactionId),
+            ),
+          );
+
+        for (const acc of matchedAccounts) {
+          if (
+            acc.lastPaymentTransactionId === transactionId &&
+            acc.lastPaymentInstallmentTxPrefix
+          ) {
+            throw new AppError(
+              'CONFLICT',
+              'This credit card bill payment recorded installment payments. Use creditCard.unpayBill to undo it cleanly.',
+            );
+          }
+        }
+
+        const linkedCommitments = await tx
+          .select()
+          .from(recurringCommitments)
+          .where(
+            and(
+              eq(recurringCommitments.userId, userId),
+              or(
+                eq(recurringCommitments.lastAdvanceTransactionId, transactionId),
+                eq(recurringCommitments.lastPaidTransactionId, transactionId),
+              ),
+            ),
+          );
+
+        if (
+          linkedCommitments.some(
+            (rc) => rc.lastPaidTransactionId === transactionId,
+          )
+        ) {
+          throw new AppError(
+            'CONFLICT',
+            'This transaction is linked to an obligation payment. Unpay the obligation to revert it cleanly.',
+          );
+        }
+
+        for (const acc of matchedAccounts) {
+          const delta = reverseDeltas.get(acc.id) ?? 0;
+          const isCardLastPayment = acc.lastPaymentTransactionId === transactionId;
+          if (delta !== 0 || isCardLastPayment) {
+            const updateSet: Record<string, unknown> = {};
+            if (delta !== 0) {
+              const currentBalance = cipher.decrypt(acc.balanceMinor, {
+                userId,
+                table: 'accounts',
+                rowId: acc.id,
+                column: 'balance_minor',
+              });
+              const nextBalance = assertSafeBalanceMinor(currentBalance + delta);
+              updateSet.balanceMinor = cipher.encrypt(nextBalance, {
+                userId,
+                table: 'accounts',
+                rowId: acc.id,
+                column: 'balance_minor',
+              });
+            }
+            if (isCardLastPayment) {
+              updateSet.paidThroughPeriod = acc.previousPaidThroughPeriod ?? null;
+              updateSet.previousPaidThroughPeriod = null;
+              updateSet.lastPaymentTransactionId = null;
+              updateSet.lastPaymentInstallmentTxPrefix = null;
+            }
+            await tx
+              .update(accounts)
+              .set(updateSet)
+              .where(and(eq(accounts.userId, userId), eq(accounts.id, acc.id)));
+          }
+        }
+
+        if (existingTx.categoryId) {
+          await tx
+            .update(categories)
+            .set({ usageCount: sql`GREATEST(0, ${categories.usageCount} - 1)` })
             .where(
               and(
-                eq(accounts.userId, userId),
-                inArray(accounts.id, affectedAccountIds),
+                eq(categories.userId, userId),
+                eq(categories.id, existingTx.categoryId),
               ),
             );
-          for (const acc of matchedAccounts) {
-            const delta = reverseDeltas.get(acc.id) ?? 0;
-            const isCardLastPayment = acc.lastPaymentTransactionId === transactionId;
-            if (delta !== 0 || isCardLastPayment) {
-              const updateSet: Record<string, unknown> = {};
-              if (delta !== 0) {
-                const currentBalance = cipher.decrypt(acc.balanceMinor, {
+        }
+
+        const linkedAdvanceCommitments = linkedCommitments.filter(
+          (rc) => rc.lastAdvanceTransactionId === transactionId,
+        );
+
+        for (const rc of linkedAdvanceCommitments) {
+          const currentAdvance =
+            rc.advanceCreditMinor !== null
+              ? cipher.decrypt(rc.advanceCreditMinor, {
                   userId,
-                  table: 'accounts',
-                  rowId: acc.id,
-                  column: 'balance_minor',
-                });
-                const nextBalance = clampMinor(currentBalance + delta);
-                updateSet.balanceMinor = cipher.encrypt(nextBalance, {
-                  userId,
-                  table: 'accounts',
-                  rowId: acc.id,
-                  column: 'balance_minor',
-                });
-              }
-              if (isCardLastPayment) {
-                updateSet.paidThroughPeriod = acc.previousPaidThroughPeriod ?? null;
-                updateSet.previousPaidThroughPeriod = null;
-                updateSet.lastPaymentTransactionId = null;
-                updateSet.lastPaymentInstallmentTxPrefix = null;
-              }
-              await tx
-                .update(accounts)
-                .set(updateSet)
-                .where(and(eq(accounts.userId, userId), eq(accounts.id, acc.id)));
-            }
-          }
+                  table: 'recurring_commitments',
+                  rowId: rc.id,
+                  column: 'advance_credit_minor',
+                })
+              : 0;
+          const nextAdvance = Math.max(0, currentAdvance - existingTx.amountMinor);
+          await tx
+            .update(recurringCommitments)
+            .set({
+              advanceCreditMinor:
+                nextAdvance > 0
+                  ? cipher.encrypt(nextAdvance, {
+                      userId,
+                      table: 'recurring_commitments',
+                      rowId: rc.id,
+                      column: 'advance_credit_minor',
+                    })
+                  : null,
+              lastAdvanceTransactionId: null,
+              lastAdvanceAmountMinor: null,
+            })
+            .where(
+              and(
+                eq(recurringCommitments.userId, userId),
+                eq(recurringCommitments.id, rc.id),
+              ),
+            );
         }
 
         await tx
@@ -540,6 +716,10 @@ export function createPgTransactionsRepository(
                 rowId: acc.id,
                 column: 'balance_minor',
               }),
+              paidThroughPeriod: null,
+              previousPaidThroughPeriod: null,
+              lastPaymentTransactionId: null,
+              lastPaymentInstallmentTxPrefix: null,
             })
             .where(and(eq(accounts.userId, userId), eq(accounts.id, acc.id)));
         }
@@ -548,6 +728,22 @@ export function createPgTransactionsRepository(
           .update(categories)
           .set({ usageCount: 0 })
           .where(eq(categories.userId, userId));
+
+        await tx
+          .update(recurringCommitments)
+          .set({
+            paidInstallments: 0,
+            previousNextDueDate: null,
+            lastPaidPeriod: null,
+            previousLastPaidPeriod: null,
+            lastPaidCycles: null,
+            lastPaidTransactionId: null,
+            advanceCreditMinor: null,
+            previousAdvanceCreditMinor: null,
+            lastAdvanceTransactionId: null,
+            lastAdvanceAmountMinor: null,
+          })
+          .where(eq(recurringCommitments.userId, userId));
 
         const nextRevision = Number(userRow.stateRevision) + 1;
         await tx

@@ -12,11 +12,19 @@ import { createApp } from '../app';
 import type { AuthRepository } from '../capabilities/auth/repository';
 import type { SyncRepository } from '../capabilities/sync/repository';
 import type { TransactionsRepository } from '../capabilities/transactions/repository';
-import { hashPassword } from '../core/auth/crypto';
+import { hashPassword, hashSessionToken } from '../core/auth/crypto';
 import { AppError } from '../core/errors';
 
 function createTestHarness(options?: {
-  mcpStaticClient?: { clientId: string; clientSecret?: string };
+  mcpStaticClient?: {
+    clientId: string;
+    clientSecret?: string;
+    redirectUris: readonly string[];
+  };
+  mcpOAuthSecret?: string;
+  mcpOAuthPreviousSecret?: string;
+  publicApiOrigin?: string;
+  now?: () => Date;
 }) {
   const usersById = new Map<
     string,
@@ -87,6 +95,39 @@ function createTestHarness(options?: {
         sessionId: session.sessionId,
         user: userRec.user,
       };
+    },
+    async consumeSessionTokenHash(tokenHash) {
+      const session = sessionsByHash.get(tokenHash);
+      if (!session || session.revokedAt || session.expiresAt <= new Date()) {
+        return null;
+      }
+      session.revokedAt = new Date();
+      const userRec = usersById.get(session.userId);
+      if (!userRec) return null;
+      return {
+        sessionId: session.sessionId,
+        user: userRec.user,
+      };
+    },
+    async findSessionOwnerByTokenHash(tokenHash) {
+      const session = sessionsByHash.get(tokenHash);
+      if (!session) return null;
+      return {
+        sessionId: session.sessionId,
+        userId: session.userId,
+        revokedAt: session.revokedAt ?? null,
+      };
+    },
+    async revokeSessionsByIdPrefix(userId, sessionIdPrefix) {
+      for (const session of sessionsByHash.values()) {
+        if (
+          session.userId === userId &&
+          session.sessionId.startsWith(sessionIdPrefix) &&
+          !session.revokedAt
+        ) {
+          session.revokedAt = new Date();
+        }
+      }
     },
     async revokeSession(sessionId, userId) {
       for (const session of sessionsByHash.values()) {
@@ -196,7 +237,15 @@ function createTestHarness(options?: {
     syncRepo,
     transactionsRepo,
     disableRateLimit: true,
-    mcpOAuthSecret: 'test-mcp-oauth-secret-0123456789abcdef',
+    mcpOAuthSecret:
+      options?.mcpOAuthSecret ?? 'test-mcp-oauth-secret-0123456789abcdef',
+    ...(options?.mcpOAuthPreviousSecret !== undefined
+      ? { mcpOAuthPreviousSecret: options.mcpOAuthPreviousSecret }
+      : {}),
+    ...(options?.publicApiOrigin
+      ? { publicApiOrigin: options.publicApiOrigin }
+      : {}),
+    now: options?.now ?? (() => new Date('2026-11-27T12:00:00.000Z')),
     ...(options?.mcpStaticClient ? { mcpStaticClient: options.mcpStaticClient } : {}),
   });
 
@@ -283,7 +332,7 @@ function createTestHarness(options?: {
     });
   };
 
-  return { app, seedUser, usersById };
+  return { app, seedUser, usersById, authRepo };
 }
 
 function pkcePair(verifier: string) {
@@ -296,6 +345,16 @@ function extractHiddenInput(html: string, name: string): string {
   const match = html.match(regex);
   if (!match) {
     throw new Error(`Could not find hidden input "${name}" in HTML`);
+  }
+  return match[1];
+}
+
+function extractCookiePair(res: Response, name: string): string {
+  const setCookie = res.headers.get('set-cookie') ?? '';
+  const regex = new RegExp(`(?:^|,\\s*)(${name}=[^;]+)`, 'i');
+  const match = setCookie.match(regex);
+  if (!match) {
+    throw new Error(`Could not find cookie "${name}" in Set-Cookie: ${setCookie}`);
   }
   return match[1];
 }
@@ -373,6 +432,8 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
       }),
     });
     expect(regRes.status).toBe(201);
+    expect(regRes.headers.get('cache-control')).toBe('no-store');
+    expect(regRes.headers.get('pragma')).toBe('no-cache');
     const regJson = (await regRes.json()) as {
       client_id: string;
       client_secret: string;
@@ -392,13 +453,34 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
 
     const getAuthRes = await app.request(authUrl.toString());
     expect(getAuthRes.status).toBe(200);
+    const authCsrfCookie = extractCookiePair(getAuthRes, 'bt_oauth_csrf');
     const authHtml = await getAuthRes.text();
     expect(authHtml.indexOf('value="approve"')).toBeLessThan(
       authHtml.indexOf('value="deny"'),
     );
     const csrfToken = extractHiddenInput(authHtml, 'csrf_token');
 
-    // 3. Invalid password returns 401 inline error
+    // 3. Missing CSRF cookie is rejected with 400
+    const missingCookieRes = await app.request('https://budget.example.com/oauth/authorize', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        csrf_token: csrfToken,
+        client_id: regJson.client_id,
+        redirect_uri: 'https://gemini.google.com/callback',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state: 'xyz-state',
+        scope: 'budget:read budget:write',
+        resource: '',
+        email: 'alice@example.com',
+        password: 'CorrectHorseBattery99!',
+        decision: 'approve',
+      }).toString(),
+    });
+    expect(missingCookieRes.status).toBe(400);
+
+    // 3b. Invalid password returns 401 inline error and rotates CSRF cookie
     const badLoginBody = new URLSearchParams({
       csrf_token: csrfToken,
       client_id: regJson.client_id,
@@ -414,10 +496,14 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
     });
     const badLoginRes = await app.request('https://budget.example.com/oauth/authorize', {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: authCsrfCookie,
+      },
       body: badLoginBody.toString(),
     });
     expect(badLoginRes.status).toBe(401);
+    const retryCsrfCookie = extractCookiePair(badLoginRes, 'bt_oauth_csrf');
     const retryCsrf = extractHiddenInput(await badLoginRes.text(), 'csrf_token');
 
     // 4. Valid login redirects with bt_code_
@@ -436,7 +522,10 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
     });
     const goodLoginRes = await app.request('https://budget.example.com/oauth/authorize', {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: retryCsrfCookie,
+      },
       body: goodLoginBody.toString(),
     });
     expect(goodLoginRes.status).toBe(200);
@@ -543,19 +632,6 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
       refresh_token: string;
     };
     expect(rotated.access_token.startsWith('bt_at_')).toBe(true);
-
-    // Replaying old refresh token fails
-    const oldRefreshReplay = await app.request('https://budget.example.com/oauth/token', {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'refresh_token',
-        refresh_token: tokens.refresh_token,
-        client_id: regJson.client_id,
-        client_secret: regJson.client_secret,
-      }).toString(),
-    });
-    expect(oldRefreshReplay.status).toBe(400);
 
     // 8. MCP initialize + notification + GET/DELETE + tools/list
     const callMcp = (body: unknown) =>
@@ -1260,18 +1336,49 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
     expect(
       missingObligationJson.result.structuredContent.availableObligations,
     ).toContain('JBL Partybox');
+
+    // Replaying old refresh token fails AND revokes the rotated token family
+    const oldRefreshReplay = await app.request('https://budget.example.com/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: tokens.refresh_token,
+        client_id: regJson.client_id,
+        client_secret: regJson.client_secret,
+      }).toString(),
+    });
+    expect(oldRefreshReplay.status).toBe(400);
+
+    const revokedAfterReplay = await callMcp({
+      jsonrpc: '2.0',
+      id: 14,
+      method: 'tools/call',
+      params: { name: 'get_budget_context', arguments: {} },
+    });
+    expect(revokedAfterReplay.status).toBe(401);
   });
 
-  it('supports static Client ID + Client Secret via HTTP Basic Auth', async () => {
+  it('supports static Client ID + Client Secret via HTTP Basic Auth and enforces redirect URI allowlist', async () => {
     const { app, seedUser } = createTestHarness({
       mcpStaticClient: {
         clientId: 'gemini-static-id',
         clientSecret: 'gemini-static-secret',
+        redirectUris: ['https://gemini.google.com/callback'],
       },
     });
     await seedUser();
 
     const { verifier, challenge } = pkcePair('static-client-pkce-verifier-0123456789abcdefgh');
+    const badRedirectUrl = new URL('https://budget.example.com/oauth/authorize');
+    badRedirectUrl.searchParams.set('response_type', 'code');
+    badRedirectUrl.searchParams.set('client_id', 'gemini-static-id');
+    badRedirectUrl.searchParams.set('redirect_uri', 'https://evil.example.com/cb');
+    badRedirectUrl.searchParams.set('code_challenge', challenge);
+    badRedirectUrl.searchParams.set('code_challenge_method', 'S256');
+    const badRedirectRes = await app.request(badRedirectUrl.toString());
+    expect(badRedirectRes.status).toBe(400);
+
     const authUrl = new URL('https://budget.example.com/oauth/authorize');
     authUrl.searchParams.set('response_type', 'code');
     authUrl.searchParams.set('client_id', 'gemini-static-id');
@@ -1282,11 +1389,15 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
 
     const getRes = await app.request(authUrl.toString());
     expect(getRes.status).toBe(200);
+    const csrfCookie = extractCookiePair(getRes, 'bt_oauth_csrf');
     const csrfToken = extractHiddenInput(await getRes.text(), 'csrf_token');
 
     const postRes = await app.request('https://budget.example.com/oauth/authorize', {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: csrfCookie,
+      },
       body: new URLSearchParams({
         csrf_token: csrfToken,
         client_id: 'gemini-static-id',
@@ -1323,5 +1434,903 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
     expect(tokenRes.status).toBe(200);
     const tokens = (await tokenRes.json()) as { access_token: string };
     expect(tokens.access_token.startsWith('bt_at_')).toBe(true);
+  });
+
+  it('fails closed when static client has an empty redirect URI allowlist', async () => {
+    const { app, seedUser } = createTestHarness({
+      mcpStaticClient: {
+        clientId: 'gemini-static-id',
+        clientSecret: 'gemini-static-secret',
+        redirectUris: [],
+      },
+    });
+    await seedUser();
+
+    const { challenge } = pkcePair('empty-allowlist-pkce-verifier-0123456789abcd');
+    const authUrl = new URL('https://budget.example.com/oauth/authorize');
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', 'gemini-static-id');
+    authUrl.searchParams.set('redirect_uri', 'https://gemini.google.com/callback');
+    authUrl.searchParams.set('code_challenge', challenge);
+    authUrl.searchParams.set('code_challenge_method', 'S256');
+
+    const res = await app.request(authUrl.toString());
+    expect(res.status).toBe(400);
+    expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+  });
+
+  it('enforces /v1 vs /mcp token isolation, read-only scopes across refresh, atomic replay protection, no-store headers, and origin override', async () => {
+    const { app, seedUser } = createTestHarness({
+      publicApiOrigin: 'https://canonical.example.com',
+    });
+    await seedUser();
+
+    // Spoofed x-forwarded-host must be ignored when publicApiOrigin is configured
+    const metaRes = await app.request(
+      'https://canonical.example.com/.well-known/oauth-protected-resource',
+      {
+        headers: {
+          'x-forwarded-host': 'evil.example.com',
+          'x-forwarded-proto': 'https',
+        },
+      },
+    );
+    expect(metaRes.status).toBe(200);
+    expect(await metaRes.json()).toMatchObject({
+      resource: 'https://canonical.example.com/mcp',
+      authorization_servers: ['https://canonical.example.com'],
+    });
+
+    const unauthMcp = await app.request('https://canonical.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-forwarded-host': 'evil.example.com',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    });
+    expect(unauthMcp.status).toBe(401);
+    expect(unauthMcp.headers.get('cache-control')).toBe('private, no-store');
+    expect(unauthMcp.headers.get('www-authenticate')).toContain(
+      'https://canonical.example.com/.well-known/oauth-protected-resource',
+    );
+
+    // Regular app session token must NOT be accepted on /mcp
+    const loginRes = await app.request('https://canonical.example.com/v1/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'alice@example.com',
+        password: 'CorrectHorseBattery99!',
+      }),
+    });
+    expect(loginRes.status).toBe(200);
+    const appSession = (await loginRes.json()) as { token: string };
+    const appTokenOnMcp = await app.request('https://canonical.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${appSession.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(appTokenOnMcp.status).toBe(401);
+
+    // Register DCR client and authorize read-only scope
+    const regRes = await app.request('https://canonical.example.com/oauth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Read Only Client',
+        redirect_uris: ['https://gemini.google.com/callback'],
+        token_endpoint_auth_method: 'client_secret_post',
+      }),
+    });
+    const regJson = (await regRes.json()) as {
+      client_id: string;
+      client_secret: string;
+    };
+
+    const { verifier, challenge } = pkcePair('readonly-pkce-verifier-0123456789abcdefghijk');
+    const authUrl = new URL('https://canonical.example.com/oauth/authorize');
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', regJson.client_id);
+    authUrl.searchParams.set('redirect_uri', 'https://gemini.google.com/callback');
+    authUrl.searchParams.set('code_challenge', challenge);
+    authUrl.searchParams.set('code_challenge_method', 'S256');
+    authUrl.searchParams.set('scope', 'budget:read');
+    const getAuthRes = await app.request(authUrl.toString());
+    expect(getAuthRes.status).toBe(200);
+    expect(getAuthRes.headers.get('content-security-policy')).toContain(
+      "default-src 'none'",
+    );
+    const readOnlyAuthHtml = await getAuthRes.text();
+    const readOnlyCsrfCookie = extractCookiePair(getAuthRes, 'bt_oauth_csrf');
+    expect(readOnlyAuthHtml).toContain('read-only access');
+    expect(readOnlyAuthHtml).not.toContain('Delete transactions');
+    const csrfToken = extractHiddenInput(readOnlyAuthHtml, 'csrf_token');
+
+    const approveRes = await app.request('https://canonical.example.com/oauth/authorize', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: readOnlyCsrfCookie,
+      },
+      body: new URLSearchParams({
+        csrf_token: csrfToken,
+        client_id: regJson.client_id,
+        redirect_uri: 'https://gemini.google.com/callback',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state: '',
+        scope: 'budget:read',
+        resource: '',
+        email: 'alice@example.com',
+        password: 'CorrectHorseBattery99!',
+        decision: 'approve',
+      }).toString(),
+    });
+    expect(approveRes.status).toBe(200);
+    const code = new URL(extractMetaRefreshUrl(await approveRes.text())).searchParams.get(
+      'code',
+    )!;
+
+    // Concurrent code replay: exactly one 200, one 400
+    const exchangeBody = new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: 'https://gemini.google.com/callback',
+      client_id: regJson.client_id,
+      client_secret: regJson.client_secret,
+      code_verifier: verifier,
+    }).toString();
+    const [ex1, ex2] = await Promise.all([
+      app.request('https://canonical.example.com/oauth/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: exchangeBody,
+      }),
+      app.request('https://canonical.example.com/oauth/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: exchangeBody,
+      }),
+    ]);
+    expect([ex1.status, ex2.status].sort()).toEqual([200, 400]);
+    const okExchange = ex1.status === 200 ? ex1 : ex2;
+    const tokens = (await okExchange.json()) as {
+      access_token: string;
+      refresh_token: string;
+      scope: string;
+    };
+    expect(tokens.scope).toBe('budget:read');
+
+    // OAuth bt_at_ token must NOT work on /v1/* endpoints
+    for (const [method, path, body] of [
+      ['GET', '/v1/accounts', undefined],
+      ['GET', '/v1/sync', undefined],
+      [
+        'POST',
+        '/v1/auth/change-password',
+        JSON.stringify({
+          currentPassword: 'CorrectHorseBattery99!',
+          newPassword: 'AnotherStrongPassword99!',
+        }),
+      ],
+    ] as const) {
+      const res = await app.request(`https://canonical.example.com${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${tokens.access_token}`,
+          ...(body ? { 'content-type': 'application/json' } : {}),
+        },
+        ...(body ? { body } : {}),
+      });
+      expect(res.status).toBe(401);
+    }
+
+    // Single refresh succeeds and keeps read-only scope (family reuse tested after tool checks)
+    const refreshBody = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: tokens.refresh_token,
+      client_id: regJson.client_id,
+      client_secret: regJson.client_secret,
+    }).toString();
+    const refreshRes = await app.request('https://canonical.example.com/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: refreshBody,
+    });
+    expect(refreshRes.status).toBe(200);
+    const rotated = (await refreshRes.json()) as {
+      access_token: string;
+      scope: string;
+    };
+    expect(rotated.scope).toBe('budget:read');
+
+    // tools/list filters down to read-only tools only
+    const filteredListRes = await app.request('https://canonical.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${rotated.access_token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'tools/list' }),
+    });
+    const filteredListJson = (await filteredListRes.json()) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    expect(filteredListJson.result.tools.map((t) => t.name)).toEqual([
+      'get_budget_context',
+      'list_recent_transactions',
+    ]);
+
+    // Read tool succeeds, write tools fail with insufficient_scope
+    const readRes = await app.request('https://canonical.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${rotated.access_token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'get_budget_context', arguments: {} },
+      }),
+    });
+    expect(readRes.status).toBe(200);
+    expect(readRes.headers.get('cache-control')).toBe('private, no-store');
+    const readJson = (await readRes.json()) as { result: { isError?: boolean } };
+    expect(readJson.result.isError).toBeUndefined();
+
+    const listTxRes = await app.request('https://canonical.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${rotated.access_token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'list_recent_transactions', arguments: {} },
+      }),
+    });
+    const listTxJson = (await listTxRes.json()) as { result: { isError?: boolean } };
+    expect(listTxJson.result.isError).toBeUndefined();
+
+    const writeRes = await app.request('https://canonical.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${rotated.access_token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'log_transaction',
+          arguments: {
+            type: 'EXPENSE',
+            amount: 100,
+            account: 'Main Bank',
+            category: 'Daily Living',
+          },
+        },
+      }),
+    });
+    const writeJson = (await writeRes.json()) as {
+      result: {
+        isError: boolean;
+        structuredContent: { code: string; requiredScope: string };
+      };
+    };
+    expect(writeJson.result.isError).toBe(true);
+    expect(writeJson.result.structuredContent.code).toBe('insufficient_scope');
+    expect(writeJson.result.structuredContent.requiredScope).toBe('budget:write');
+
+    const delRes = await app.request('https://canonical.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${rotated.access_token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'delete_transaction', arguments: { transactionId: 'tx-1' } },
+      }),
+    });
+    const delJson = (await delRes.json()) as {
+      result: { isError: boolean; structuredContent: { code: string } };
+    };
+    expect(delJson.result.isError).toBe(true);
+    expect(delJson.result.structuredContent.code).toBe('insufficient_scope');
+
+    // Replaying the already-rotated refresh token revokes the entire token family
+    const reuseRes = await app.request('https://canonical.example.com/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: refreshBody,
+    });
+    expect(reuseRes.status).toBe(400);
+
+    const revokedAccessRes = await app.request('https://canonical.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${rotated.access_token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: { name: 'get_budget_context', arguments: {} },
+      }),
+    });
+    expect(revokedAccessRes.status).toBe(401);
+  });
+
+  it('accepts previous OAuth signing secret during key rotation', async () => {
+    const oldSecret = 'old-mcp-oauth-signing-secret-0123456789abcdef';
+    const newSecret = 'new-mcp-oauth-signing-secret-fedcba9876543210';
+
+    const sessions = new Map<
+      string,
+      { sessionId: string; userId: string; expiresAt: Date; revokedAt: Date | null }
+    >();
+    const passwordHash = await hashPassword('CorrectHorseBattery99!');
+    const aliceUser: AuthUser = {
+      id: 'user-rot-1',
+      email: 'alice@example.com',
+      name: 'Alice',
+      createdAt: new Date().toISOString(),
+    };
+    const sharedAuthRepo: AuthRepository = {
+      async findUserByEmail(email) {
+        return email === 'alice@example.com'
+          ? { user: aliceUser, passwordHash }
+          : null;
+      },
+      async findUserById() {
+        return null;
+      },
+      async createUserWithSessionAndState() {
+        return aliceUser;
+      },
+      async createSession(params) {
+        sessions.set(params.tokenHash, {
+          sessionId: params.sessionId,
+          userId: params.userId,
+          expiresAt: params.expiresAt,
+          revokedAt: null,
+        });
+      },
+      async verifySessionTokenHash(tokenHash) {
+        const s = sessions.get(tokenHash);
+        if (!s || s.revokedAt || s.expiresAt <= new Date()) return null;
+        return { sessionId: s.sessionId, user: aliceUser };
+      },
+      async consumeSessionTokenHash(tokenHash) {
+        const s = sessions.get(tokenHash);
+        if (!s || s.revokedAt || s.expiresAt <= new Date()) return null;
+        s.revokedAt = new Date();
+        return { sessionId: s.sessionId, user: aliceUser };
+      },
+      async findSessionOwnerByTokenHash(tokenHash) {
+        const s = sessions.get(tokenHash);
+        if (!s) return null;
+        return {
+          sessionId: s.sessionId,
+          userId: s.userId,
+          revokedAt: s.revokedAt ?? null,
+        };
+      },
+      async revokeSessionsByIdPrefix(userId, sessionIdPrefix) {
+        for (const s of sessions.values()) {
+          if (
+            s.userId === userId &&
+            s.sessionId.startsWith(sessionIdPrefix) &&
+            !s.revokedAt
+          ) {
+            s.revokedAt = new Date();
+          }
+        }
+      },
+      async revokeSession() {},
+      async updatePasswordAndRevokeOtherSessions() {
+        return false;
+      },
+    };
+    const emptySyncRepo: SyncRepository = {
+      async getUserRevision() {
+        return 1;
+      },
+      async pullState() {
+        return { revision: 1, state: createInitialSyncDataState() };
+      },
+      async pushMutations() {
+        throw new AppError('INTERNAL_ERROR', 'Not implemented');
+      },
+    };
+    const emptyTxRepo: TransactionsRepository = {
+      async listTransactions() {
+        return { transactions: [], total: 0, revision: 1 };
+      },
+      async getTransactionById() {
+        return null;
+      },
+      async createTransaction() {
+        throw new AppError('INTERNAL_ERROR', 'Not implemented');
+      },
+      async updateTransaction() {
+        return null;
+      },
+      async deleteTransactionById() {
+        return null;
+      },
+      async clearAllTransactions() {
+        return { clearedCount: 0, revision: 1 };
+      },
+    };
+
+    const oldApp = createApp({
+      authRepo: sharedAuthRepo,
+      syncRepo: emptySyncRepo,
+      transactionsRepo: emptyTxRepo,
+      disableRateLimit: true,
+      mcpOAuthSecret: oldSecret,
+    });
+
+    const regRes = await oldApp.request('https://budget.example.com/oauth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Rotation Client',
+        redirect_uris: ['https://gemini.google.com/callback'],
+        token_endpoint_auth_method: 'client_secret_post',
+      }),
+    });
+    const regJson = (await regRes.json()) as {
+      client_id: string;
+      client_secret: string;
+    };
+    const { verifier, challenge } = pkcePair('rotation-pkce-verifier-0123456789abcdefghijk');
+    const authUrl = new URL('https://budget.example.com/oauth/authorize');
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', regJson.client_id);
+    authUrl.searchParams.set('redirect_uri', 'https://gemini.google.com/callback');
+    authUrl.searchParams.set('code_challenge', challenge);
+    authUrl.searchParams.set('code_challenge_method', 'S256');
+    const getAuthRes = await oldApp.request(authUrl.toString());
+    const oldCsrfCookie = extractCookiePair(getAuthRes, 'bt_oauth_csrf');
+    const csrfToken = extractHiddenInput(await getAuthRes.text(), 'csrf_token');
+    const approveRes = await oldApp.request('https://budget.example.com/oauth/authorize', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: oldCsrfCookie,
+      },
+      body: new URLSearchParams({
+        csrf_token: csrfToken,
+        client_id: regJson.client_id,
+        redirect_uri: 'https://gemini.google.com/callback',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state: '',
+        scope: 'budget:read budget:write',
+        resource: '',
+        email: 'alice@example.com',
+        password: 'CorrectHorseBattery99!',
+        decision: 'approve',
+      }).toString(),
+    });
+    const code = new URL(extractMetaRefreshUrl(await approveRes.text())).searchParams.get(
+      'code',
+    )!;
+    const tokenRes = await oldApp.request('https://budget.example.com/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: 'https://gemini.google.com/callback',
+        client_id: regJson.client_id,
+        client_secret: regJson.client_secret,
+        code_verifier: verifier,
+      }).toString(),
+    });
+    const oldTokens = (await tokenRes.json()) as {
+      access_token: string;
+      refresh_token: string;
+    };
+
+    // Rotate signing secret with oldSecret kept as previous
+    const rotatedApp = createApp({
+      authRepo: sharedAuthRepo,
+      syncRepo: emptySyncRepo,
+      transactionsRepo: emptyTxRepo,
+      disableRateLimit: true,
+      mcpOAuthSecret: newSecret,
+      mcpOAuthPreviousSecret: oldSecret,
+    });
+
+    const refreshRes = await rotatedApp.request('https://budget.example.com/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: oldTokens.refresh_token,
+        client_id: regJson.client_id,
+        client_secret: regJson.client_secret,
+      }).toString(),
+    });
+    expect(refreshRes.status).toBe(200);
+    const refreshed = (await refreshRes.json()) as { access_token: string };
+    expect(refreshed.access_token.startsWith('bt_at_')).toBe(true);
+  });
+
+  it('does not revoke active family sessions on expired unrevoked refresh token, and hides read hints for write-only tokens', async () => {
+    const aliceUser = {
+      id: 'alice-exp',
+      email: 'alice@example.com',
+      name: 'Alice',
+      createdAt: '2026-11-01T00:00:00.000Z',
+    };
+    const aliceHash = await hashPassword('CorrectHorseBattery99!');
+    const sessions = new Map<
+      string,
+      { sessionId: string; userId: string; expiresAt: Date; revokedAt: Date | null }
+    >();
+    const revokedPrefixes: string[] = [];
+    const authRepo: AuthRepository = {
+      async findUserByEmail(email) {
+        return email === aliceUser.email
+          ? { user: aliceUser, passwordHash: aliceHash }
+          : null;
+      },
+      async findUserById(id) {
+        return id === aliceUser.id
+          ? { user: aliceUser, passwordHash: aliceHash }
+          : null;
+      },
+      async createUserWithSessionAndState() {
+        return aliceUser;
+      },
+      async createSession({ sessionId, userId, tokenHash, expiresAt }) {
+        sessions.set(tokenHash, {
+          sessionId,
+          userId,
+          expiresAt,
+          revokedAt: null,
+        });
+      },
+      async verifySessionTokenHash(tokenHash) {
+        const s = sessions.get(tokenHash);
+        if (!s || s.revokedAt || s.expiresAt <= new Date()) return null;
+        return { sessionId: s.sessionId, user: aliceUser };
+      },
+      async consumeSessionTokenHash(tokenHash) {
+        const s = sessions.get(tokenHash);
+        if (!s || s.revokedAt || s.expiresAt <= new Date()) return null;
+        s.revokedAt = new Date();
+        return { sessionId: s.sessionId, user: aliceUser };
+      },
+      async findSessionOwnerByTokenHash(tokenHash) {
+        const s = sessions.get(tokenHash);
+        if (!s) return null;
+        return {
+          sessionId: s.sessionId,
+          userId: s.userId,
+          revokedAt: s.revokedAt,
+        };
+      },
+      async revokeSessionsByIdPrefix(userId, sessionIdPrefix) {
+        revokedPrefixes.push(sessionIdPrefix);
+        for (const s of sessions.values()) {
+          if (
+            s.userId === userId &&
+            s.sessionId.startsWith(sessionIdPrefix) &&
+            !s.revokedAt
+          ) {
+            s.revokedAt = new Date();
+          }
+        }
+      },
+      async revokeSession() {},
+      async updatePasswordAndRevokeOtherSessions() {
+        return false;
+      },
+    };
+    const state = createInitialSyncDataState();
+    state.accounts.push({
+      id: 'acc-secret',
+      name: 'Secret Checking',
+      accountType: 'BANK',
+      icon: '🏦',
+      color: '#1B4332',
+      currency: 'PHP',
+      balanceMinor: 123456,
+    });
+    state.recurringCommitments.push({
+      id: 'rc-secret',
+      name: 'Secret Loan',
+      kind: 'LOAN',
+      amountMinor: 50000,
+      currency: 'PHP',
+      accountId: 'acc-secret',
+      categoryId: 'cat-food',
+      frequency: 'MONTHLY',
+      dueDay: 15,
+      isAutoPaid: false,
+      isActive: true,
+      paidInstallments: 0,
+      advanceCreditMinor: 0,
+    });
+    const syncRepo: SyncRepository = {
+      async getUserRevision() {
+        return 1;
+      },
+      async pullState() {
+        return { revision: 1, state };
+      },
+      async pushMutations() {
+        throw new AppError('INTERNAL_ERROR', 'Not implemented');
+      },
+    };
+    const txRepo: TransactionsRepository = {
+      async listTransactions() {
+        return { transactions: [], total: 0, revision: 1 };
+      },
+      async getTransactionById() {
+        return null;
+      },
+      async createTransaction() {
+        throw new Error('unused');
+      },
+      async updateTransaction() {
+        return null;
+      },
+      async deleteTransactionById() {
+        return null;
+      },
+      async clearAllTransactions() {
+        return { clearedCount: 0, revision: 1 };
+      },
+    };
+
+    const app = createApp({
+      authRepo,
+      syncRepo,
+      transactionsRepo: txRepo,
+      disableRateLimit: true,
+      mcpOAuthSecret: 'secret-for-write-only-and-expiry-tests-123456',
+    });
+
+    const regRes = await app.request('https://budget.example.com/oauth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        redirect_uris: ['https://gemini.google.com/callback'],
+        client_name: 'WriteOnly Client',
+      }),
+    });
+    const regJson = (await regRes.json()) as {
+      client_id: string;
+      client_secret: string;
+    };
+    const { verifier, challenge } = pkcePair(
+      'write-only-and-expiry-verifier-0123456789abcdefghijk',
+    );
+    const authUrl = new URL('https://budget.example.com/oauth/authorize');
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', regJson.client_id);
+    authUrl.searchParams.set('redirect_uri', 'https://gemini.google.com/callback');
+    authUrl.searchParams.set('code_challenge', challenge);
+    authUrl.searchParams.set('code_challenge_method', 'S256');
+    authUrl.searchParams.set('scope', 'budget:write');
+    const getAuthRes = await app.request(authUrl.toString());
+    const csrfCookie = extractCookiePair(getAuthRes, 'bt_oauth_csrf');
+    const csrfToken = extractHiddenInput(await getAuthRes.text(), 'csrf_token');
+    const approveRes = await app.request('https://budget.example.com/oauth/authorize', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: csrfCookie,
+      },
+      body: new URLSearchParams({
+        csrf_token: csrfToken,
+        client_id: regJson.client_id,
+        redirect_uri: 'https://gemini.google.com/callback',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state: '',
+        scope: 'budget:write',
+        resource: '',
+        email: 'alice@example.com',
+        password: 'CorrectHorseBattery99!',
+        decision: 'approve',
+      }).toString(),
+    });
+    const code = new URL(extractMetaRefreshUrl(await approveRes.text())).searchParams.get(
+      'code',
+    )!;
+    const tokenRes = await app.request('https://budget.example.com/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: 'https://gemini.google.com/callback',
+        client_id: regJson.client_id,
+        client_secret: regJson.client_secret,
+        code_verifier: verifier,
+      }).toString(),
+    });
+    const tokens = (await tokenRes.json()) as {
+      access_token: string;
+      refresh_token: string;
+    };
+
+    // Write-only token calling log_transaction / pay_obligation with missing fields must not leak read hints
+    const missingTxRes = await app.request('https://budget.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${tokens.access_token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'log_transaction', arguments: { type: 'EXPENSE' } },
+      }),
+    });
+    const missingTxJson = (await missingTxRes.json()) as {
+      result: { isError: boolean; structuredContent: Record<string, unknown> };
+    };
+    expect(missingTxJson.result.isError).toBe(true);
+    expect(missingTxJson.result.structuredContent.availableAccounts).toBeUndefined();
+    expect(
+      missingTxJson.result.structuredContent.availableCategories,
+    ).toBeUndefined();
+
+    const missingPayRes = await app.request('https://budget.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${tokens.access_token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'pay_obligation', arguments: {} },
+      }),
+    });
+    const missingPayJson = (await missingPayRes.json()) as {
+      result: { isError: boolean; structuredContent: Record<string, unknown> };
+    };
+    expect(missingPayJson.result.isError).toBe(true);
+    expect(
+      missingPayJson.result.structuredContent.availableObligations,
+    ).toBeUndefined();
+
+    // Verify all other write tools omit catalog hints on missing fields and non-matching probes
+    for (const [id, name, args] of [
+      [3, 'unpay_obligation', {}],
+      [4, 'record_obligation_advance', {}],
+      [5, 'pay_credit_card', {}],
+      [6, 'unpay_credit_card', {}],
+    ] as const) {
+      const res = await app.request('https://budget.example.com/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${tokens.access_token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        }),
+      });
+      const json = (await res.json()) as {
+        result: {
+          isError: boolean;
+          content: Array<{ text: string }>;
+          structuredContent: Record<string, unknown>;
+        };
+      };
+      expect(json.result.isError).toBe(true);
+      expect(json.result.structuredContent.paidObligations).toBeUndefined();
+      expect(json.result.structuredContent.availableObligations).toBeUndefined();
+      expect(json.result.structuredContent.availableCreditCards).toBeUndefined();
+      expect(
+        json.result.structuredContent.availablePaymentAccounts,
+      ).toBeUndefined();
+    }
+
+    const probeRes = await app.request('https://budget.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${tokens.access_token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: {
+          name: 'log_transaction',
+          arguments: {
+            type: 'EXPENSE',
+            amount: 100,
+            account: '__probe__',
+            category: 'Food',
+          },
+        },
+      }),
+    });
+    const probeJson = (await probeRes.json()) as {
+      result: {
+        isError: boolean;
+        content: Array<{ text: string }>;
+        structuredContent: Record<string, unknown>;
+      };
+    };
+    expect(probeJson.result.isError).toBe(true);
+    expect(probeJson.result.content[0]?.text ?? '').not.toContain(
+      'Secret Checking',
+    );
+    expect(probeJson.result.structuredContent.availableAccounts).toBeUndefined();
+
+    // Expire the refresh token WITHOUT revoking it — family must NOT be revoked
+    const rtHash = hashSessionToken(tokens.refresh_token);
+    const rtSession = sessions.get(rtHash)!;
+    rtSession.expiresAt = new Date(Date.now() - 1000);
+    rtSession.revokedAt = null;
+
+    const expiredRefreshRes = await app.request(
+      'https://budget.example.com/oauth/token',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: tokens.refresh_token,
+          client_id: regJson.client_id,
+          client_secret: regJson.client_secret,
+        }).toString(),
+      },
+    );
+    expect(expiredRefreshRes.status).toBe(400);
+    expect(revokedPrefixes).toEqual([]);
+
+    const atHash = hashSessionToken(tokens.access_token);
+    expect(sessions.get(atHash)?.revokedAt).toBeNull();
+
+    // Now mark the RT revoked — replaying it MUST revoke the family
+    rtSession.revokedAt = new Date();
+    const replayedRefreshRes = await app.request(
+      'https://budget.example.com/oauth/token',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: tokens.refresh_token,
+          client_id: regJson.client_id,
+          client_secret: regJson.client_secret,
+        }).toString(),
+      },
+    );
+    expect(replayedRefreshRes.status).toBe(400);
+    expect(revokedPrefixes.length).toBe(1);
+    expect(sessions.get(atHash)?.revokedAt).not.toBeNull();
   });
 });

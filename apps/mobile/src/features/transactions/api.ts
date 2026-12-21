@@ -36,6 +36,7 @@ import {
   type UpdateTransactionInput,
   type UpsertAccountInput,
 } from '@repo/contracts';
+import { createRandomId } from '@/common/lib/random-id';
 import {
   createSyncOpId,
   enqueueSyncMutation,
@@ -45,7 +46,7 @@ import {
 export type LocalStoreState = SyncDataState;
 
 function generateEntityId(prefix: string): string {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  return createRandomId(prefix);
 }
 
 // ==========================================
@@ -361,7 +362,7 @@ export async function createTransactionsBatch(
     const validatedInput = createTransactionInputSchema.parse(input);
     return transactionSchema.parse({
       ...validatedInput,
-      id: `tx-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+      id: createRandomId(`tx-${index}`),
       createdAt: nowIso,
     });
   });

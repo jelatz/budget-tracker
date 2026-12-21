@@ -5,7 +5,6 @@ import {
   commitmentKindSchema,
   computeInstallmentProgress,
   computeSafeToSpend,
-  DEFAULT_ACCOUNTS,
   DEFAULT_CATEGORIES,
   isCommitmentPaidOff,
   normalizeBackupEnvelope,

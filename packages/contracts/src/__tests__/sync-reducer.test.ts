@@ -6,6 +6,8 @@ import {
   formatAccountLinkedErrorMessage,
   getAccountLinkedRecords,
   getCommitmentDueStatus,
+  MAX_SAFE_MONEY_MINOR,
+  MoneyRangeError,
   rewindNextDueDate,
   syncPushRequestSchema,
   type SyncMutation,
@@ -570,5 +572,116 @@ describe('Sync State Reducer', () => {
       })),
     });
     expect(oversizedPush.success).toBe(false);
+  });
+
+  it('clears account payment metadata and commitment payment/advance state on transactions.clearAll', () => {
+    const base = createInitialSyncDataState(new Date('2026-11-10T12:00:00.000Z'));
+    const seeded = applySyncMutations(base, [
+      {
+        opId: 'op-seed-cc',
+        clientTimestamp: '2026-11-10T12:00:00.000Z',
+        type: 'account.upsert',
+        account: {
+          id: 'account-cc',
+          name: 'Test Card',
+          accountType: 'CREDIT_CARD',
+          icon: '💳',
+          color: '#2C5F6E',
+          currency: DEFAULT_CURRENCY,
+          balanceMinor: -50000,
+          dueDay: 15,
+          paidThroughPeriod: '2026-12',
+          previousPaidThroughPeriod: '2026-11',
+          lastPaymentTransactionId: 'tx-pay-1',
+          lastPaymentInstallmentTxPrefix: 'tx-inst-1',
+        },
+      },
+      {
+        opId: 'op-seed-comm',
+        clientTimestamp: '2026-11-10T12:00:01.000Z',
+        type: 'commitment.upsert',
+        commitment: {
+          id: 'rc-helper',
+          name: 'Helper',
+          kind: 'BILL',
+          amountMinor: 200000,
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          categoryId: 'cat-dues',
+          frequency: 'BIWEEKLY',
+          dueDay: 12,
+          isAutoPaid: false,
+          isActive: true,
+          paidInstallments: 2,
+          lastPaidPeriod: '2026-12',
+          previousLastPaidPeriod: '2026-11',
+          lastPaidCycles: 1,
+          lastPaidTransactionId: 'tx-pay-2',
+          advanceCreditMinor: 50000,
+          previousAdvanceCreditMinor: 25000,
+          lastAdvanceTransactionId: 'tx-adv-1',
+          lastAdvanceAmountMinor: 25000,
+        },
+      },
+    ]);
+
+    const cleared = applySyncMutations(seeded, [
+      {
+        opId: 'op-clear-all',
+        clientTimestamp: '2026-11-10T12:05:00.000Z',
+        type: 'transactions.clearAll',
+      },
+    ]);
+
+    const cc = cleared.accounts.find((a) => a.id === 'account-cc')!;
+    expect(cc.balanceMinor).toBe(0);
+    expect(cc.paidThroughPeriod).toBeUndefined();
+    expect(cc.previousPaidThroughPeriod).toBeUndefined();
+    expect(cc.lastPaymentTransactionId).toBeUndefined();
+    expect(cc.lastPaymentInstallmentTxPrefix).toBeUndefined();
+
+    const rc = cleared.recurringCommitments.find((c) => c.id === 'rc-helper')!;
+    expect(rc.paidInstallments).toBe(0);
+    expect(rc.advanceCreditMinor).toBe(0);
+    expect(rc.lastPaidPeriod).toBeUndefined();
+    expect(rc.previousLastPaidPeriod).toBeUndefined();
+    expect(rc.lastPaidCycles).toBeUndefined();
+    expect(rc.lastPaidTransactionId).toBeUndefined();
+    expect(rc.previousAdvanceCreditMinor).toBeUndefined();
+    expect(rc.lastAdvanceTransactionId).toBeUndefined();
+    expect(rc.lastAdvanceAmountMinor).toBeUndefined();
+  });
+
+  it('throws MoneyRangeError instead of silently clamping when balance overflows MAX_SAFE_MONEY_MINOR', () => {
+    const base = createInitialSyncDataState(new Date('2026-11-10T12:00:00.000Z'));
+    const seeded = applySyncMutations(base, [
+      {
+        opId: 'op-seed-big',
+        clientTimestamp: '2026-11-10T12:00:00.000Z',
+        type: 'account.setBalance',
+        accountId: 'account-bank',
+        balanceMinor: MAX_SAFE_MONEY_MINOR,
+      },
+    ]);
+
+    expect(() =>
+      applySyncMutations(seeded, [
+        {
+          opId: 'op-overflow',
+          clientTimestamp: '2026-11-10T12:01:00.000Z',
+          type: 'transaction.create',
+          transaction: {
+            id: 'tx-overflow',
+            type: 'INCOME',
+            amountMinor: 100,
+            currency: DEFAULT_CURRENCY,
+            accountId: 'account-bank',
+            categoryId: 'cat-salary',
+            occurredAt: '2026-11-10T12:01:00.000Z',
+            createdAt: '2026-11-10T12:01:00.000Z',
+          },
+        },
+      ]),
+    ).toThrowError(MoneyRangeError);
   });
 });

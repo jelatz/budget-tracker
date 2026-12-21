@@ -12,6 +12,23 @@ export const currencyCodeSchema = z
 
 export const MAX_SAFE_MONEY_MINOR = 1_000_000_000_000_000;
 
+export class MoneyRangeError extends RangeError {
+  constructor(message = 'Account balance exceeds maximum supported limit.') {
+    super(message);
+    this.name = 'MoneyRangeError';
+  }
+}
+
+export function assertSafeMoneyMinor(
+  value: number,
+  message = 'Account balance exceeds maximum supported limit.',
+): number {
+  if (!Number.isSafeInteger(value) || Math.abs(value) > MAX_SAFE_MONEY_MINOR) {
+    throw new MoneyRangeError(message);
+  }
+  return value;
+}
+
 export const amountMinorSchema = z
   .number()
   .int()

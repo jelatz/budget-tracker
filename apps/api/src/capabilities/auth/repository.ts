@@ -1,5 +1,5 @@
 import type { AuthUser, SyncDataState } from '@repo/contracts';
-import { and, eq, gt, isNull, ne } from 'drizzle-orm';
+import { and, eq, gt, isNull, ne, sql } from 'drizzle-orm';
 import type { AuthenticatedSession } from '../../core/auth/middleware';
 import type { AppDatabase } from '../../core/db/client';
 import { sessions, users } from '../../core/db/schema';
@@ -31,6 +31,11 @@ export interface AuthRepository {
     expiresAt: Date;
   }): Promise<void>;
   verifySessionTokenHash(tokenHash: string): Promise<AuthenticatedSession | null>;
+  consumeSessionTokenHash(tokenHash: string): Promise<AuthenticatedSession | null>;
+  findSessionOwnerByTokenHash(
+    tokenHash: string,
+  ): Promise<{ sessionId: string; userId: string; revokedAt: Date | null } | null>;
+  revokeSessionsByIdPrefix(userId: string, sessionIdPrefix: string): Promise<void>;
   revokeSession(sessionId: string, userId: string): Promise<void>;
   updatePasswordAndRevokeOtherSessions(params: {
     userId: string;
@@ -212,6 +217,87 @@ export function createPgAuthRepository(db: AppDatabase): AuthRepository {
           createdAt: row.createdAt.toISOString(),
         },
       };
+    },
+
+    async consumeSessionTokenHash(tokenHash) {
+      return db.transaction(async (tx) => {
+        const now = new Date();
+        const consumedRows = await tx
+          .update(sessions)
+          .set({ revokedAt: now })
+          .where(
+            and(
+              eq(sessions.tokenHash, tokenHash),
+              isNull(sessions.revokedAt),
+              gt(sessions.expiresAt, now),
+            ),
+          )
+          .returning({
+            sessionId: sessions.id,
+            userId: sessions.userId,
+          });
+
+        const consumed = consumedRows[0];
+        if (!consumed) {
+          return null;
+        }
+
+        const userRows = await tx
+          .select({
+            id: users.id,
+            email: users.email,
+            name: users.name,
+            createdAt: users.createdAt,
+          })
+          .from(users)
+          .where(eq(users.id, consumed.userId))
+          .limit(1);
+
+        const userRow = userRows[0];
+        if (!userRow) {
+          return null;
+        }
+
+        return {
+          sessionId: consumed.sessionId,
+          user: {
+            id: userRow.id,
+            email: userRow.email,
+            name: userRow.name,
+            createdAt: userRow.createdAt.toISOString(),
+          },
+        };
+      });
+    },
+
+    async findSessionOwnerByTokenHash(tokenHash) {
+      const rows = await db
+        .select({
+          sessionId: sessions.id,
+          userId: sessions.userId,
+          revokedAt: sessions.revokedAt,
+        })
+        .from(sessions)
+        .where(eq(sessions.tokenHash, tokenHash))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async revokeSessionsByIdPrefix(userId, sessionIdPrefix) {
+      if (!sessionIdPrefix) {
+        return;
+      }
+      const escapedPrefix = sessionIdPrefix.replace(/[\\%_]/g, '\\$&');
+      await db
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(sessions.userId, userId),
+            sql`${sessions.id} LIKE ${`${escapedPrefix}%`} ESCAPE '\\'`,
+            isNull(sessions.revokedAt),
+          ),
+        );
     },
 
     async revokeSession(sessionId, userId) {
