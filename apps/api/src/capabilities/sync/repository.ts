@@ -14,6 +14,7 @@ import {
   type MoneyCipher,
 } from '../../core/crypto/field-encryption';
 import type { AppDatabase } from '../../core/db/client';
+import { setTenantContext } from '../../core/db/tenant-context';
 import {
   accounts,
   categories,
@@ -224,6 +225,16 @@ export async function loadUserSyncStateWithMetaInTx(
       usageCount: c.usageCount,
       defaultOrder: c.defaultOrder,
       isCustom: c.isCustom,
+      ...(c.monthlyBudgetMinor !== null
+        ? {
+            monthlyBudgetMinor: cipher.decrypt(c.monthlyBudgetMinor, {
+              userId,
+              table: 'categories',
+              rowId: c.id,
+              column: 'monthly_budget_minor',
+            }),
+          }
+        : {}),
     })),
     transactions: txRows.map((t) => ({
       id: t.id,
@@ -604,6 +615,15 @@ export async function saveUserSyncStateInTx(
       usageCount: c.usageCount,
       defaultOrder: c.defaultOrder,
       isCustom: c.isCustom,
+      monthlyBudgetMinor:
+        typeof c.monthlyBudgetMinor === 'number'
+          ? cipher.encrypt(c.monthlyBudgetMinor, {
+              userId,
+              table: 'categories',
+              rowId: c.id,
+              column: 'monthly_budget_minor',
+            })
+          : null,
     })),
     200,
   )) {
@@ -620,6 +640,7 @@ export async function saveUserSyncStateInTx(
           usageCount: sql`excluded.usage_count`,
           defaultOrder: sql`excluded.default_order`,
           isCustom: sql`excluded.is_custom`,
+          monthlyBudgetMinor: sql`excluded.monthly_budget_minor`,
         },
       });
   }
@@ -885,6 +906,7 @@ export function createPgSyncRepository(
     async pullState(userId) {
       return db.transaction(
         async (tx) => {
+          await setTenantContext(tx, userId);
           const rows = await tx
             .select({ stateRevision: users.stateRevision })
             .from(users)
@@ -905,6 +927,7 @@ export function createPgSyncRepository(
 
     async pushMutations({ userId, lastKnownRevision, mutations }) {
       return db.transaction(async (tx) => {
+        await setTenantContext(tx, userId);
         const lockedUsers = await tx
           .select({
             id: users.id,

@@ -442,6 +442,26 @@ export async function updateMonthlyBudget(
   return nextState.smartDefaults;
 }
 
+export async function updateCategoryBudget(
+  categoryId: string,
+  monthlyBudgetMinor: number | null,
+): Promise<Category[]> {
+  const validatedBudget =
+    monthlyBudgetMinor === null
+      ? null
+      : positiveAmountMinorSchema.parse(monthlyBudgetMinor);
+
+  const nextState = enqueueSyncMutation({
+    opId: createSyncOpId(),
+    clientTimestamp: new Date().toISOString(),
+    type: 'category.updateBudget',
+    categoryId,
+    monthlyBudgetMinor: validatedBudget,
+  });
+
+  return nextState.categories;
+}
+
 export async function clearAllTransactions(): Promise<void> {
   enqueueSyncMutation({
     opId: createSyncOpId(),

@@ -77,6 +77,7 @@ function buildSeededSelectRows(userId: string) {
         usageCount: 1,
         defaultOrder: 0,
         isCustom: false,
+        monthlyBudgetMinor: null,
       },
     ],
     [
@@ -328,5 +329,49 @@ describe('createPgSyncRepository incremental writes', () => {
     ).rejects.toMatchObject({
       code: 'VALIDATION_ERROR',
     });
+  });
+
+  it('encrypts category.updateBudget without touching unrelated tables', async () => {
+    const { db, inserts, deletes } = createMockDb(
+      buildSeededSelectRows('user-1'),
+    );
+    const repo = createPgSyncRepository(db, cipher);
+
+    const pushed = await repo.pushMutations({
+      userId: 'user-1',
+      lastKnownRevision: 5,
+      mutations: [
+        {
+          opId: 'op-cat-cap-1',
+          clientTimestamp: '2026-11-27T12:08:00.000Z',
+          type: 'category.updateBudget',
+          categoryId: 'cat-daily-living',
+          monthlyBudgetMinor: 150_000,
+        },
+      ],
+    });
+
+    expect(deletes).toHaveLength(0);
+    expect(
+      pushed.state.categories.find((c) => c.id === 'cat-daily-living')
+        ?.monthlyBudgetMinor,
+    ).toBe(150_000);
+    const catInsert = inserts.find((entry) => entry.table === categoriesTable);
+    expect(catInsert?.values).toHaveLength(1);
+    const storedCap = (catInsert?.values[0] as { monthlyBudgetMinor: string | null })
+      .monthlyBudgetMinor;
+    expect(storedCap).toBeTruthy();
+    expect(storedCap).not.toBe('150000');
+    expect(
+      cipher.decrypt(storedCap!, {
+        userId: 'user-1',
+        table: 'categories',
+        rowId: 'cat-daily-living',
+        column: 'monthly_budget_minor',
+      }),
+    ).toBe(150_000);
+    expect(inserts.some((entry) => entry.table === accountsTable)).toBe(false);
+    expect(inserts.some((entry) => entry.table === transactionsTable)).toBe(false);
+    expect(inserts.some((entry) => entry.table === userSettingsTable)).toBe(false);
   });
 });

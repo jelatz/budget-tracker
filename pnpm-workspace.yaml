@@ -3,3 +3,12 @@ packages:
   - 'packages/*'
 allowBuilds:
   esbuild: true
+overrides:
+  'cross-spawn@^7.0.0': '^7.1.1'
+  'semver@^6.0.0': '^6.3.2'
+  'semver@^7.0.0': '^7.8.6'
+  'ws@^7.0.0': '^7.5.14'
+  'ws@^8.0.0': '^8.23.0'
+  'node-forge@^1.0.0': '^1.4.3'
+  'terser@^5.0.0': '^5.51.3'
+  'vite@^8.3.0': '^8.3.7'

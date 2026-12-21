@@ -3,6 +3,7 @@ import { and, eq, gt, isNull, ne, sql } from 'drizzle-orm';
 import type { AuthenticatedSession } from '../../core/auth/middleware';
 import type { AppDatabase } from '../../core/db/client';
 import { sessions, users } from '../../core/db/schema';
+import { setTenantContext } from '../../core/db/tenant-context';
 import { AppError } from '../../core/errors';
 import { saveUserSyncStateInTx } from '../sync/repository';
 
@@ -147,6 +148,7 @@ export function createPgAuthRepository(db: AppDatabase): AuthRepository {
               createdAt: users.createdAt,
             });
 
+          await setTenantContext(tx, userId);
           await saveUserSyncStateInTx(tx, userId, initialState);
 
           await tx.insert(sessions).values({

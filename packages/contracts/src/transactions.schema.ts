@@ -142,6 +142,7 @@ export const categorySchema = z.object({
   usageCount: z.number().int().nonnegative().default(0),
   defaultOrder: z.number().int().nonnegative().default(0),
   isCustom: z.boolean().default(false),
+  monthlyBudgetMinor: positiveAmountMinorSchema.optional(),
 });
 export type Category = z.infer<typeof categorySchema>;
 

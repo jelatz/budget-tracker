@@ -36,6 +36,12 @@ export interface SyncStatusSnapshot {
   serverRevision: number;
 }
 
+export interface PendingMutationSummary {
+  opId: string;
+  type: SyncMutation['type'];
+  clientTimestamp: string;
+}
+
 let sessionGeneration = 0;
 let activeUserId: string | null = null;
 let activeEnvelope: CloudCacheEnvelope = {
@@ -454,6 +460,51 @@ export function subscribeSyncStatus(listener: () => void): () => void {
 
 export function getSyncStatusSnapshot(): SyncStatusSnapshot {
   return statusSnapshot;
+}
+
+export function getPendingMutationsSnapshot(): PendingMutationSummary[] {
+  if (!activeUserId) {
+    return [];
+  }
+  return activeEnvelope.pendingMutations.map((mutation) => ({
+    opId: mutation.opId,
+    type: mutation.type,
+    clientTimestamp: mutation.clientTimestamp,
+  }));
+}
+
+export function discardPendingMutation(opId: string): boolean {
+  if (!activeUserId || inFlightSync !== null || statusSnapshot.phase === 'syncing') {
+    return false;
+  }
+  const nextPending = activeEnvelope.pendingMutations.filter(
+    (mutation) => mutation.opId !== opId,
+  );
+  if (nextPending.length === activeEnvelope.pendingMutations.length) {
+    return false;
+  }
+  activeEnvelope = {
+    ...activeEnvelope,
+    pendingMutations: nextPending,
+  };
+  activeComputedState = applySyncMutations(
+    activeEnvelope.serverState,
+    activeEnvelope.pendingMutations,
+  );
+  saveEnvelope(activeUserId, activeEnvelope);
+  updateStatus({
+    phase:
+      nextPending.length > 0
+        ? statusSnapshot.phase === 'error'
+          ? 'error'
+          : 'offline'
+        : activeEnvelope.lastSyncedAt
+          ? 'synced'
+          : 'idle',
+    errorMessage: nextPending.length === 0 ? null : statusSnapshot.errorMessage,
+  });
+  onRemoteStateUpdatedCallback?.();
+  return true;
 }
 
 export function useSyncStatus(): SyncStatusSnapshot {

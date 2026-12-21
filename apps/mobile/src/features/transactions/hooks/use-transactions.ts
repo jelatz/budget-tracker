@@ -3,6 +3,7 @@ import {
   computeDashboardMetrics,
   computeDebtOverview,
   computeMonthlySalaryPlan,
+  computeMonthOverMonthSummary,
   getNextPayday,
   getNextPaydayHorizonDate,
   getUpcomingPaydays,
@@ -15,6 +16,7 @@ import {
   type DebtOverview,
   type IncomeSourceInput,
   type MonthlySalaryPlan,
+  type MonthOverMonthSummary,
   type RecurringCommitmentInput,
   type SalaryPlanBasis,
   type UpcomingPayday,
@@ -48,6 +50,7 @@ import {
   undoCommitmentAdvance,
   unpayCreditCardBill,
   unpayRecurringCommitment,
+  updateCategoryBudget,
   updateMonthlyBudget,
   updateTransaction,
   upsertAccount,
@@ -225,8 +228,14 @@ export function useDashboardMetrics(period: DashboardPeriod = 'THIS_MONTH') {
     monthlyBudgetMinor: smartDefaultsQuery.data?.monthlyBudgetMinor ?? 250000,
   });
 
+  const monthOverMonth: MonthOverMonthSummary = computeMonthOverMonthSummary({
+    transactions: transactionsQuery.data ?? [],
+    categories: categoriesQuery.categories,
+  });
+
   return {
     metrics,
+    monthOverMonth,
     accounts: accountsQuery.data ?? [],
     categories: categoriesQuery.categories,
     isLoading: transactionsQuery.isLoading || accountsQuery.isLoading,
@@ -250,6 +259,20 @@ export function useUpdateMonthlyBudget() {
 
   return useMutation({
     mutationFn: (newBudgetMinor: number) => updateMonthlyBudget(newBudgetMinor),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: TRANSACTION_KEYS.all });
+    },
+  });
+}
+
+export function useUpdateCategoryBudget() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: {
+      categoryId: string;
+      monthlyBudgetMinor: number | null;
+    }) => updateCategoryBudget(params.categoryId, params.monthlyBudgetMinor),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: TRANSACTION_KEYS.all });
     },

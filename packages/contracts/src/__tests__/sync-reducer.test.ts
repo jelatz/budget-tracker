@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   applySyncMutations,
+  computeDashboardMetrics,
+  computeMonthOverMonthSummary,
   createInitialSyncDataState,
   DEFAULT_CURRENCY,
   formatAccountLinkedErrorMessage,
@@ -85,6 +87,112 @@ describe('Sync State Reducer', () => {
       initialBankBalance - 5000,
     );
     expect(next.transactions.filter((t) => t.id === 'tx-dup-1')).toHaveLength(1);
+  });
+
+  it('sets, clears, and ignores non-EXPENSE category budget caps and computes MoM trends', () => {
+    const base = createInitialSyncDataState(new Date('2026-01-15T12:00:00.000Z'));
+    const expenseCat = base.categories.find((c) => c.type === 'EXPENSE')!;
+    const incomeCat = base.categories.find((c) => c.type === 'INCOME')!;
+
+    const withCap = applySyncMutations(base, [
+      {
+        opId: 'op-cap-1',
+        clientTimestamp: '2026-01-15T12:00:00.000Z',
+        type: 'category.updateBudget',
+        categoryId: expenseCat.id,
+        monthlyBudgetMinor: 100_000,
+      },
+      {
+        opId: 'op-cap-inc',
+        clientTimestamp: '2026-01-15T12:00:00.000Z',
+        type: 'category.updateBudget',
+        categoryId: incomeCat.id,
+        monthlyBudgetMinor: 50_000,
+      },
+    ]);
+
+    expect(
+      withCap.categories.find((c) => c.id === expenseCat.id)?.monthlyBudgetMinor,
+    ).toBe(100_000);
+    expect(
+      withCap.categories.find((c) => c.id === incomeCat.id)?.monthlyBudgetMinor,
+    ).toBeUndefined();
+
+    const withTx = applySyncMutations(withCap, [
+      {
+        opId: 'op-jan',
+        clientTimestamp: '2026-01-10T12:00:00.000Z',
+        type: 'transaction.create',
+        transaction: {
+          id: 'tx-jan-1',
+          type: 'EXPENSE',
+          amountMinor: 120_000,
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          categoryId: expenseCat.id,
+          occurredAt: '2026-01-10T12:00:00.000Z',
+          createdAt: '2026-01-10T12:00:00.000Z',
+        },
+      },
+      {
+        opId: 'op-dec',
+        clientTimestamp: '2025-12-20T12:00:00.000Z',
+        type: 'transaction.create',
+        transaction: {
+          id: 'tx-dec-1',
+          type: 'EXPENSE',
+          amountMinor: 80_000,
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          categoryId: expenseCat.id,
+          occurredAt: '2025-12-20T12:00:00.000Z',
+          createdAt: '2025-12-20T12:00:00.000Z',
+        },
+      },
+    ]);
+
+    const metrics = computeDashboardMetrics({
+      transactions: withTx.transactions,
+      accounts: withTx.accounts,
+      categories: withTx.categories,
+      period: 'THIS_MONTH',
+      monthlyBudgetMinor: 250_000,
+      now: new Date('2026-01-15T12:00:00.000Z'),
+    });
+    const spendRow = metrics.categoryBreakdown.find((r) => r.categoryId === expenseCat.id)!;
+    expect(spendRow.budgetMinor).toBe(100_000);
+    expect(spendRow.remainingMinor).toBe(-20_000);
+    expect(spendRow.utilizationPercent).toBe(120);
+    expect(spendRow.isOverBudget).toBe(true);
+
+    // Jan 2026 compares cleanly against Dec 2025 (year rollover)
+    const mom = computeMonthOverMonthSummary({
+      transactions: withTx.transactions,
+      categories: withTx.categories,
+      now: new Date('2026-01-15T12:00:00.000Z'),
+    });
+    expect(mom.currentPeriod).toBe('2026-01');
+    expect(mom.previousPeriod).toBe('2025-12');
+    expect(mom.currentExpenseMinor).toBe(120_000);
+    expect(mom.previousExpenseMinor).toBe(80_000);
+    expect(mom.expenseDeltaMinor).toBe(40_000);
+    expect(mom.expenseDeltaPercent).toBe(50);
+    expect(mom.direction).toBe('up');
+    expect(mom.topMovers[0]?.deltaMinor).toBe(40_000);
+
+    // Clearing cap removes monthlyBudgetMinor
+    const cleared = applySyncMutations(withCap, [
+      {
+        opId: 'op-cap-clear',
+        clientTimestamp: '2026-01-15T12:05:00.000Z',
+        type: 'category.updateBudget',
+        categoryId: expenseCat.id,
+        monthlyBudgetMinor: null,
+      },
+    ]);
+    expect(
+      cleared.categories.find((c) => c.id === expenseCat.id)?.monthlyBudgetMinor,
+    ).toBeUndefined();
   });
 
   it('handles transfers, updates, and deletes accurately in minor units', () => {

@@ -10,6 +10,7 @@ import {
   type MoneyCipher,
 } from '../../core/crypto/field-encryption';
 import type { AppDatabase } from '../../core/db/client';
+import { setTenantContext } from '../../core/db/tenant-context';
 import {
   accounts,
   incomeSources,
@@ -109,61 +110,68 @@ export function createPgAccountsRepository(
 ): AccountsRepository {
   return {
     async listAccounts(userId) {
-      const [userRows, accountRows] = await Promise.all([
-        db
-          .select({ stateRevision: users.stateRevision })
-          .from(users)
-          .where(eq(users.id, userId))
-          .limit(1),
-        db
-          .select()
-          .from(accounts)
-          .where(eq(accounts.userId, userId))
-          .orderBy(asc(accounts.sortOrder)),
-      ]);
+      return db.transaction(async (tx) => {
+        await setTenantContext(tx, userId);
+        const [userRows, accountRows] = await Promise.all([
+          tx
+            .select({ stateRevision: users.stateRevision })
+            .from(users)
+            .where(eq(users.id, userId))
+            .limit(1),
+          tx
+            .select()
+            .from(accounts)
+            .where(eq(accounts.userId, userId))
+            .orderBy(asc(accounts.sortOrder)),
+        ]);
 
-      const userRow = userRows[0];
-      if (!userRow) {
-        throw new AppError('UNAUTHORIZED', 'Account not found.');
-      }
+        const userRow = userRows[0];
+        if (!userRow) {
+          throw new AppError('UNAUTHORIZED', 'Account not found.');
+        }
 
-      return {
-        accounts: accountRows.map((row) => mapAccountRow(row, cipher)),
-        revision: Number(userRow.stateRevision),
-      };
+        return {
+          accounts: accountRows.map((row) => mapAccountRow(row, cipher)),
+          revision: Number(userRow.stateRevision),
+        };
+      });
     },
 
     async getAccountById(userId, accountId) {
-      const [userRows, accountRows] = await Promise.all([
-        db
-          .select({ stateRevision: users.stateRevision })
-          .from(users)
-          .where(eq(users.id, userId))
-          .limit(1),
-        db
-          .select()
-          .from(accounts)
-          .where(and(eq(accounts.userId, userId), eq(accounts.id, accountId)))
-          .limit(1),
-      ]);
+      return db.transaction(async (tx) => {
+        await setTenantContext(tx, userId);
+        const [userRows, accountRows] = await Promise.all([
+          tx
+            .select({ stateRevision: users.stateRevision })
+            .from(users)
+            .where(eq(users.id, userId))
+            .limit(1),
+          tx
+            .select()
+            .from(accounts)
+            .where(and(eq(accounts.userId, userId), eq(accounts.id, accountId)))
+            .limit(1),
+        ]);
 
-      const userRow = userRows[0];
-      if (!userRow) {
-        throw new AppError('UNAUTHORIZED', 'Account not found.');
-      }
-      const row = accountRows[0];
-      if (!row) {
-        return null;
-      }
+        const userRow = userRows[0];
+        if (!userRow) {
+          throw new AppError('UNAUTHORIZED', 'Account not found.');
+        }
+        const row = accountRows[0];
+        if (!row) {
+          return null;
+        }
 
-      return {
-        account: mapAccountRow(row, cipher),
-        revision: Number(userRow.stateRevision),
-      };
+        return {
+          account: mapAccountRow(row, cipher),
+          revision: Number(userRow.stateRevision),
+        };
+      });
     },
 
     async createAccount(userId, account) {
       return db.transaction(async (tx) => {
+        await setTenantContext(tx, userId);
         const [userRow] = await tx
           .select({ stateRevision: users.stateRevision })
           .from(users)
@@ -246,6 +254,7 @@ export function createPgAccountsRepository(
 
     async updateAccountMetadata(userId, accountId, patch) {
       return db.transaction(async (tx) => {
+        await setTenantContext(tx, userId);
         const [userRow] = await tx
           .select({ stateRevision: users.stateRevision })
           .from(users)
@@ -318,6 +327,7 @@ export function createPgAccountsRepository(
 
     async deleteAccountById(userId, accountId) {
       return db.transaction(async (tx) => {
+        await setTenantContext(tx, userId);
         const [userRow] = await tx
           .select({ stateRevision: users.stateRevision })
           .from(users)

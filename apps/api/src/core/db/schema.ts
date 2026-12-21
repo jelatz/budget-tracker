@@ -91,6 +91,7 @@ export const categories = pgTable(
     usageCount: integer('usage_count').notNull().default(0),
     defaultOrder: integer('default_order').notNull().default(0),
     isCustom: boolean('is_custom').notNull().default(false),
+    monthlyBudgetMinor: text('monthly_budget_minor'),
   },
   (table) => [primaryKey({ columns: [table.userId, table.id] })],
 );
@@ -198,4 +199,14 @@ export const syncOperations = pgTable(
     appliedAt: timestamp('applied_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.userId, table.opId] })],
+);
+
+export const rateLimits = pgTable(
+  'rate_limits',
+  {
+    key: text('key').primaryKey(),
+    count: integer('count').notNull(),
+    resetAt: timestamp('reset_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [index('rate_limits_reset_at_idx').on(table.resetAt)],
 );

@@ -40,9 +40,11 @@ vi.mock('@/common/lib/api-client', async (importOriginal) => {
 import { ApiClientError } from '@/common/lib/api-client';
 import {
   clearSyncCacheForUser,
+  discardPendingMutation,
   enqueueSyncMutation,
   getCurrentSyncRevision,
   getCurrentSyncState,
+  getPendingMutationsSnapshot,
   getSyncStatusSnapshot,
   registerSyncHandlers,
   setActiveSyncUser,
@@ -228,5 +230,51 @@ describe('mobile sync-engine', () => {
     expect(getCurrentSyncRevision()).toBe(0);
     expect(getCurrentSyncState().transactions).toHaveLength(0);
     unregister();
+  });
+
+  it('snapshots and discards individual pending mutations cleanly', async () => {
+    setActiveSyncUser('user-queue-1');
+    enqueueSyncMutation({
+      opId: 'op-q-1',
+      clientTimestamp: '2026-11-27T12:00:00.000Z',
+      type: 'budget.updateMonthly',
+      monthlyBudgetMinor: 400_000,
+    });
+    enqueueSyncMutation({
+      opId: 'op-q-2',
+      clientTimestamp: '2026-11-27T12:01:00.000Z',
+      type: 'budget.updateMonthly',
+      monthlyBudgetMinor: 500_000,
+    });
+
+    const snapshot = getPendingMutationsSnapshot();
+    expect(snapshot.map((m) => m.opId)).toEqual(['op-q-1', 'op-q-2']);
+    expect(getCurrentSyncState().smartDefaults.monthlyBudgetMinor).toBe(500_000);
+
+    expect(discardPendingMutation('missing-op')).toBe(false);
+    expect(discardPendingMutation('op-q-2')).toBe(true);
+    expect(getPendingMutationsSnapshot().map((m) => m.opId)).toEqual(['op-q-1']);
+    expect(getCurrentSyncState().smartDefaults.monthlyBudgetMinor).toBe(400_000);
+    expect(getSyncStatusSnapshot().pendingCount).toBe(1);
+
+    // Discard is blocked while syncNow() is in flight
+    let resolvePush!: (value: unknown) => void;
+    apiFetchMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePush = resolve;
+        }),
+    );
+    const inFlight = syncNow();
+    expect(discardPendingMutation('op-q-1')).toBe(false);
+    await Promise.resolve();
+    resolvePush({
+      revision: 1,
+      serverTime: '2026-11-27T12:02:00.000Z',
+      appliedOpIds: ['op-q-1'],
+      state: getCurrentSyncState(),
+    });
+    await inFlight;
+    expect(getSyncStatusSnapshot().pendingCount).toBe(0);
   });
 });

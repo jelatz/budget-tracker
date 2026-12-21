@@ -51,6 +51,30 @@ export interface CategorySpendItem {
   amountMinor: number;
   percentage: number;
   transactionCount: number;
+  budgetMinor?: number;
+  remainingMinor?: number;
+  utilizationPercent?: number;
+  isOverBudget?: boolean;
+}
+
+export interface MonthOverMonthMover {
+  categoryId: string;
+  name: string;
+  color: string;
+  currentMinor: number;
+  previousMinor: number;
+  deltaMinor: number;
+}
+
+export interface MonthOverMonthSummary {
+  currentPeriod: string;
+  previousPeriod: string;
+  currentExpenseMinor: number;
+  previousExpenseMinor: number;
+  expenseDeltaMinor: number;
+  expenseDeltaPercent: number | null;
+  direction: 'up' | 'down' | 'flat';
+  topMovers: MonthOverMonthMover[];
 }
 
 export interface BudgetSummary {
@@ -203,6 +227,10 @@ export function computeDashboardMetrics(params: {
       const cat = categoryLookup.get(categoryId);
       const percentage =
         expenseMinor > 0 ? Math.round((data.amountMinor * 100) / expenseMinor) : 0;
+      const budgetMinor =
+        typeof cat?.monthlyBudgetMinor === 'number' && cat.monthlyBudgetMinor > 0
+          ? cat.monthlyBudgetMinor
+          : undefined;
       return {
         categoryId,
         name: cat?.name ?? 'Uncategorized',
@@ -211,6 +239,14 @@ export function computeDashboardMetrics(params: {
         amountMinor: data.amountMinor,
         percentage,
         transactionCount: data.transactionCount,
+        ...(budgetMinor !== undefined
+          ? {
+              budgetMinor,
+              remainingMinor: budgetMinor - data.amountMinor,
+              utilizationPercent: Math.round((data.amountMinor * 100) / budgetMinor),
+              isOverBudget: data.amountMinor > budgetMinor,
+            }
+          : {}),
       };
     })
     .sort((a, b) => {
@@ -386,5 +422,80 @@ export function summarizeMonthlyPayables(
     totalDueMinor,
     paidPercent,
     remainingItems,
+  };
+}
+
+/**
+ * Compares total expense spending and top category movers between the current
+ * calendar month and the immediately preceding calendar month.
+ */
+export function computeMonthOverMonthSummary(params: {
+  transactions: readonly Transaction[];
+  categories: readonly Category[];
+  now?: Date;
+}): MonthOverMonthSummary {
+  const now = params.now ?? new Date();
+  const currentPeriod = formatCalendarDateString(now).slice(0, 7);
+  const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1, 12, 0, 0, 0);
+  const previousPeriod = formatCalendarDateString(prevMonthDate).slice(0, 7);
+
+  let currentExpenseMinor = 0;
+  let previousExpenseMinor = 0;
+  const currentByCat = new Map<string, number>();
+  const previousByCat = new Map<string, number>();
+
+  for (const tx of params.transactions) {
+    if (tx.type !== 'EXPENSE') continue;
+    const d = new Date(tx.occurredAt);
+    if (Number.isNaN(d.getTime())) continue;
+    const txPeriod = formatCalendarDateString(d).slice(0, 7);
+    const catKey = tx.categoryId ?? 'uncategorized';
+
+    if (txPeriod === currentPeriod) {
+      currentExpenseMinor += tx.amountMinor;
+      currentByCat.set(catKey, (currentByCat.get(catKey) ?? 0) + tx.amountMinor);
+    } else if (txPeriod === previousPeriod) {
+      previousExpenseMinor += tx.amountMinor;
+      previousByCat.set(catKey, (previousByCat.get(catKey) ?? 0) + tx.amountMinor);
+    }
+  }
+
+  const expenseDeltaMinor = currentExpenseMinor - previousExpenseMinor;
+  const expenseDeltaPercent =
+    previousExpenseMinor > 0
+      ? Math.round((expenseDeltaMinor * 100) / previousExpenseMinor)
+      : null;
+  const direction: 'up' | 'down' | 'flat' =
+    expenseDeltaMinor > 0 ? 'up' : expenseDeltaMinor < 0 ? 'down' : 'flat';
+
+  const categoryLookup = new Map(params.categories.map((c) => [c.id, c] as const));
+  const allCategoryIds = new Set([...currentByCat.keys(), ...previousByCat.keys()]);
+  const topMovers: MonthOverMonthMover[] = Array.from(allCategoryIds)
+    .map((categoryId) => {
+      const cat = categoryLookup.get(categoryId);
+      const currentMinor = currentByCat.get(categoryId) ?? 0;
+      const previousMinor = previousByCat.get(categoryId) ?? 0;
+      return {
+        categoryId,
+        name: cat?.name ?? 'Uncategorized',
+        color: cat?.color ?? '#64748B',
+        currentMinor,
+        previousMinor,
+        deltaMinor: currentMinor - previousMinor,
+      };
+    })
+    .filter((m) => m.deltaMinor !== 0)
+    .sort((a, b) => Math.abs(b.deltaMinor) - Math.abs(a.deltaMinor))
+    .slice(0, 3);
+
+  return {
+    currentPeriod,
+    previousPeriod,
+    currentExpenseMinor,
+    previousExpenseMinor,
+    expenseDeltaMinor,
+    expenseDeltaPercent,
+    direction,
+    topMovers,
   };
 }

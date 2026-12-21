@@ -38,6 +38,7 @@ import {
 } from '@/features/transactions/hooks/use-transactions';
 
 import { CategoryBreakdownCard } from '../components/category-breakdown-card';
+import { CategoryBudgetsModal } from '../components/category-budgets-modal';
 import { MonthlyBudgetModal } from '../components/monthly-budget-modal';
 import { RemainingPayablesCard } from '../components/remaining-payables-card';
 import { SafeToSpendCard } from '../components/safe-to-spend-card';
@@ -50,6 +51,7 @@ export function DashboardScreen() {
 
   const [quickExpenseOpen, setQuickExpenseOpen] = useState(false);
   const [budgetModalOpen, setBudgetModalOpen] = useState(false);
+  const [categoryBudgetsOpen, setCategoryBudgetsOpen] = useState(false);
   const [payingPayday, setPayingPayday] = useState<UpcomingPayday | null>(null);
   const [payingObligation, setPayingObligation] =
     useState<RecurringCommitment | null>(null);
@@ -57,6 +59,7 @@ export function DashboardScreen() {
   const safeToSpendQuery = useSafeToSpendMetrics();
   const {
     metrics,
+    monthOverMonth,
     accounts,
     isLoading: metricsLoading,
     refetch: refetchMetrics,
@@ -192,8 +195,10 @@ export function DashboardScreen() {
               monthExpenseMinor={metrics.expenseMinor}
               categories={metrics.categoryBreakdown}
               budget={metrics.budget}
+              monthOverMonth={monthOverMonth}
               currency={currency}
               onEditBudget={() => setBudgetModalOpen(true)}
+              onManageCategoryBudgets={() => setCategoryBudgetsOpen(true)}
               onSelectCategory={(categoryId) =>
                 router.push({
                   pathname: '/transactions',
@@ -291,6 +296,14 @@ export function DashboardScreen() {
           currentBudgetMinor={metrics.budget.budgetMinor}
           currency={currency}
           onClose={() => setBudgetModalOpen(false)}
+          onSaved={showSuccess}
+        />
+
+        <CategoryBudgetsModal
+          visible={categoryBudgetsOpen}
+          categories={categories}
+          currency={currency}
+          onClose={() => setCategoryBudgetsOpen(false)}
           onSaved={showSuccess}
         />
       </SafeAreaView>

@@ -11,6 +11,8 @@ export default tseslint.config(
       '**/.turbo/**',
       '**/.vercel/**',
       '**/drizzle/**',
+      '**/playwright-report/**',
+      '**/test-results/**',
     ],
   },
   js.configs.recommended,

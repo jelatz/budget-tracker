@@ -53,3 +53,7 @@ apps/api/dist/
 
 # vercel build output
 .vercel
+
+# playwright output
+playwright-report/
+test-results/

@@ -33,7 +33,7 @@ import {
 } from './capabilities/transactions/repository';
 import { createTransactionsRoutes } from './capabilities/transactions/routes';
 import { createRequireAuthMiddleware } from './core/auth/middleware';
-import { checkDbConnection, getDb } from './core/db/client';
+import { checkDbConnection, getDb, getPool } from './core/db/client';
 import {
   getMinSupportedVersion,
   isLocalDevOrigin,
@@ -44,7 +44,12 @@ import {
   createRequestLoggerMiddleware,
   type RequestLogVariables,
 } from './core/logger';
-import { createRateLimitMiddleware } from './core/rate-limit';
+import {
+  createMemoryRateLimitStore,
+  createPgRateLimitStore,
+  createRateLimitMiddleware,
+  type RateLimitStore,
+} from './core/rate-limit';
 
 export interface AppDependencies {
   authRepo?: AuthRepository;
@@ -57,6 +62,7 @@ export interface AppDependencies {
   allowedOrigins?: readonly string[];
   allowLocalhostCors?: boolean;
   disableRateLimit?: boolean;
+  rateLimitStore?: RateLimitStore;
   mcpOAuthSecret?: string;
   mcpOAuthPreviousSecret?: string;
   mcpStaticClient?: McpStaticOAuthClient;
@@ -193,6 +199,17 @@ export function createApp(deps?: AppDependencies) {
   });
 
   const rateLimitDisabled = Boolean(deps?.disableRateLimit);
+  const createScopedRateLimitStore = (): RateLimitStore =>
+    deps?.rateLimitStore ??
+    (deps?.authRepo === undefined
+      ? createPgRateLimitStore(
+          () => {
+            getDb();
+            return getPool();
+          },
+          createMemoryRateLimitStore(),
+        )
+      : createMemoryRateLimitStore());
 
   const isMcpCorsPath = (path: string): boolean =>
     path.startsWith('/.well-known/') ||
@@ -278,6 +295,7 @@ export function createApp(deps?: AppDependencies) {
         keyPrefix: 'health-db',
         windowMs: 60_000,
         maxRequests: 30,
+        store: createScopedRateLimitStore(),
         skip: (c) => rateLimitDisabled || c.req.query('check') !== 'db',
       }),
     )
@@ -287,6 +305,7 @@ export function createApp(deps?: AppDependencies) {
         keyPrefix: 'auth',
         windowMs: 15 * 60_000,
         maxRequests: 20,
+        store: createScopedRateLimitStore(),
         skip: () => rateLimitDisabled,
       }),
     )
@@ -296,6 +315,7 @@ export function createApp(deps?: AppDependencies) {
         keyPrefix: 'mcp-oauth',
         windowMs: 15 * 60_000,
         maxRequests: 30,
+        store: createScopedRateLimitStore(),
         skip: () => rateLimitDisabled,
       }),
     )
@@ -305,6 +325,7 @@ export function createApp(deps?: AppDependencies) {
         keyPrefix: 'mcp-api',
         windowMs: 60_000,
         maxRequests: 240,
+        store: createScopedRateLimitStore(),
         skip: () => rateLimitDisabled,
       }),
     )
@@ -314,6 +335,7 @@ export function createApp(deps?: AppDependencies) {
         keyPrefix: 'api',
         windowMs: 60_000,
         maxRequests: 240,
+        store: createScopedRateLimitStore(),
         skip: () => rateLimitDisabled,
       }),
     )

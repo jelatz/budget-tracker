@@ -10,6 +10,7 @@ import {
   type MoneyCipher,
 } from '../../core/crypto/field-encryption';
 import type { AppDatabase } from '../../core/db/client';
+import { setTenantContext } from '../../core/db/tenant-context';
 import {
   accounts,
   categories,
@@ -152,82 +153,89 @@ export function createPgTransactionsRepository(
 ): TransactionsRepository {
   return {
     async listTransactions(userId, query) {
-      const conditions = [eq(transactions.userId, userId)];
-      if (query.accountId) {
-        conditions.push(eq(transactions.accountId, query.accountId));
-      }
-      if (query.type) {
-        conditions.push(eq(transactions.type, query.type));
-      }
-      const whereClause = and(...conditions);
+      return db.transaction(async (tx) => {
+        await setTenantContext(tx, userId);
+        const conditions = [eq(transactions.userId, userId)];
+        if (query.accountId) {
+          conditions.push(eq(transactions.accountId, query.accountId));
+        }
+        if (query.type) {
+          conditions.push(eq(transactions.type, query.type));
+        }
+        const whereClause = and(...conditions);
 
-      const [userRows, countRows, txRows] = await Promise.all([
-        db
-          .select({ stateRevision: users.stateRevision })
-          .from(users)
-          .where(eq(users.id, userId))
-          .limit(1),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(transactions)
-          .where(whereClause),
-        db
-          .select()
-          .from(transactions)
-          .where(whereClause)
-          .orderBy(desc(transactions.occurredAt), asc(transactions.sortOrder))
-          .limit(query.limit)
-          .offset(query.offset),
-      ]);
+        const [userRows, countRows, txRows] = await Promise.all([
+          tx
+            .select({ stateRevision: users.stateRevision })
+            .from(users)
+            .where(eq(users.id, userId))
+            .limit(1),
+          tx
+            .select({ count: sql<number>`count(*)::int` })
+            .from(transactions)
+            .where(whereClause),
+          tx
+            .select()
+            .from(transactions)
+            .where(whereClause)
+            .orderBy(desc(transactions.occurredAt), asc(transactions.sortOrder))
+            .limit(query.limit)
+            .offset(query.offset),
+        ]);
 
-      const userRow = userRows[0];
-      if (!userRow) {
-        throw new AppError('UNAUTHORIZED', 'Account not found.');
-      }
+        const userRow = userRows[0];
+        if (!userRow) {
+          throw new AppError('UNAUTHORIZED', 'Account not found.');
+        }
 
-      return {
-        transactions: txRows.map((row) => mapTransactionRow(row, cipher)),
-        total: Number(countRows[0]?.count ?? 0),
-        revision: Number(userRow.stateRevision),
-      };
+        return {
+          transactions: txRows.map((row) => mapTransactionRow(row, cipher)),
+          total: Number(countRows[0]?.count ?? 0),
+          revision: Number(userRow.stateRevision),
+        };
+      });
     },
 
     async getTransactionById(userId, transactionId) {
-      const [userRows, txRows] = await Promise.all([
-        db
-          .select({ stateRevision: users.stateRevision })
-          .from(users)
-          .where(eq(users.id, userId))
-          .limit(1),
-        db
-          .select()
-          .from(transactions)
-          .where(
-            and(
-              eq(transactions.userId, userId),
-              eq(transactions.id, transactionId),
-            ),
-          )
-          .limit(1),
-      ]);
+      return db.transaction(async (tx) => {
+        await setTenantContext(tx, userId);
+        const [userRows, txRows] = await Promise.all([
+          tx
+            .select({ stateRevision: users.stateRevision })
+            .from(users)
+            .where(eq(users.id, userId))
+            .limit(1),
+          tx
+            .select()
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.userId, userId),
+                eq(transactions.id, transactionId),
+              ),
+            )
+            .limit(1),
+        ]);
 
-      const userRow = userRows[0];
-      if (!userRow) {
-        throw new AppError('UNAUTHORIZED', 'Account not found.');
-      }
-      const row = txRows[0];
-      if (!row) {
-        return null;
-      }
+        const userRow = userRows[0];
+        if (!userRow) {
+          throw new AppError('UNAUTHORIZED', 'Account not found.');
+        }
+        const row = txRows[0];
+        if (!row) {
+          return null;
+        }
 
-      return {
-        transaction: mapTransactionRow(row, cipher),
-        revision: Number(userRow.stateRevision),
-      };
+        return {
+          transaction: mapTransactionRow(row, cipher),
+          revision: Number(userRow.stateRevision),
+        };
+      });
     },
 
     async createTransaction(userId, txData) {
       return db.transaction(async (tx) => {
+        await setTenantContext(tx, userId);
         const [userRow] = await tx
           .select({ stateRevision: users.stateRevision })
           .from(users)
@@ -339,6 +347,7 @@ export function createPgTransactionsRepository(
 
     async updateTransaction(userId, transactionId, nextData) {
       return db.transaction(async (tx) => {
+        await setTenantContext(tx, userId);
         const [userRow] = await tx
           .select({ stateRevision: users.stateRevision })
           .from(users)
@@ -365,6 +374,59 @@ export function createPgTransactionsRepository(
         }
 
         const existingTx = mapTransactionRow(existingRow, cipher);
+
+        if (existingTx.commitmentId) {
+          throw new AppError(
+            'CONFLICT',
+            'This transaction is linked to an obligation and cannot be edited directly.',
+          );
+        }
+        const linkedCommitments = await tx
+          .select({
+            id: recurringCommitments.id,
+            lastPaidTransactionId: recurringCommitments.lastPaidTransactionId,
+            lastAdvanceTransactionId: recurringCommitments.lastAdvanceTransactionId,
+          })
+          .from(recurringCommitments)
+          .where(
+            and(
+              eq(recurringCommitments.userId, userId),
+              or(
+                eq(recurringCommitments.lastPaidTransactionId, transactionId),
+                eq(recurringCommitments.lastAdvanceTransactionId, transactionId),
+              ),
+            ),
+          )
+          .limit(1);
+        if (linkedCommitments.length > 0) {
+          throw new AppError(
+            'CONFLICT',
+            'This transaction is linked to an obligation payment and cannot be edited directly.',
+          );
+        }
+
+        const linkedCardRows = await tx
+          .select({
+            id: accounts.id,
+            lastPaymentTransactionId: accounts.lastPaymentTransactionId,
+            lastPaymentInstallmentTxPrefix: accounts.lastPaymentInstallmentTxPrefix,
+          })
+          .from(accounts)
+          .where(eq(accounts.userId, userId));
+        if (
+          linkedCardRows.some(
+            (acc) =>
+              acc.lastPaymentTransactionId === transactionId ||
+              (acc.lastPaymentInstallmentTxPrefix &&
+                transactionId.startsWith(acc.lastPaymentInstallmentTxPrefix)),
+          )
+        ) {
+          throw new AppError(
+            'CONFLICT',
+            'This transaction is linked to a credit card payment and cannot be edited directly.',
+          );
+        }
+
         const updatedTx = transactionSchema.parse({
           ...nextData,
           id: existingRow.id,
@@ -502,6 +564,7 @@ export function createPgTransactionsRepository(
 
     async deleteTransactionById(userId, transactionId) {
       return db.transaction(async (tx) => {
+        await setTenantContext(tx, userId);
         const [userRow] = await tx
           .select({ stateRevision: users.stateRevision })
           .from(users)
@@ -686,6 +749,7 @@ export function createPgTransactionsRepository(
 
     async clearAllTransactions(userId) {
       return db.transaction(async (tx) => {
+        await setTenantContext(tx, userId);
         const [userRow] = await tx
           .select({ stateRevision: users.stateRevision })
           .from(users)

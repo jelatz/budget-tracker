@@ -15,6 +15,7 @@ import { useRequireAuth } from '@/common/hooks/use-require-auth';
 import { useTheme } from '@/common/hooks/use-theme';
 import { ChangePasswordCard } from '../components/change-password-card';
 import { MonthlyBudgetCard } from '../components/monthly-budget-card';
+import { SyncQueueCard } from '../components/sync-queue-card';
 import { ThemeSelectorCard } from '../components/theme-selector-card';
 
 export function SettingsScreen() {
@@ -113,6 +114,8 @@ export function SettingsScreen() {
             </View>
 
             <MonthlyBudgetCard />
+
+            <SyncQueueCard />
 
             <ThemeSelectorCard />
 

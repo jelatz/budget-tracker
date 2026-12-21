@@ -6,9 +6,11 @@ import { useFeedback } from '@/common/components/feedback-provider';
 import { ThemedText } from '@/common/components/themed-text';
 import { TABULAR_NUMS_STYLE } from '@/common/constants/theme';
 import { useTheme } from '@/common/hooks/use-theme';
+import { CategoryBudgetsModal } from '@/features/dashboard/components/category-budgets-modal';
 import { MonthlyBudgetModal } from '@/features/dashboard/components/monthly-budget-modal';
 import {
   useAccounts,
+  useAllCategories,
   useSmartDefaults,
 } from '@/features/transactions/hooks/use-transactions';
 
@@ -17,7 +19,9 @@ export function MonthlyBudgetCard() {
   const { showSuccess } = useFeedback();
   const smartDefaultsQuery = useSmartDefaults();
   const { data: accounts = [] } = useAccounts();
+  const { categories } = useAllCategories();
   const [modalOpen, setModalOpen] = useState(false);
+  const [categoryCapsOpen, setCategoryCapsOpen] = useState(false);
 
   const currency = accounts[0]?.currency ?? DEFAULT_CURRENCY;
   const currentBudgetMinor = smartDefaultsQuery.data?.monthlyBudgetMinor ?? 250000;
@@ -73,16 +77,29 @@ export function MonthlyBudgetCard() {
             </ThemedText>
           </View>
 
-          <Pressable
-            onPress={() => setModalOpen(true)}
-            accessibilityRole="button"
-            accessibilityLabel="Edit monthly budget target"
-            className="min-h-[44px] px-4 rounded-xl bg-brand-50 dark:bg-brand-950 border border-brand-500 dark:border-brand-400 items-center justify-center active:opacity-80"
-          >
-            <ThemedText className="text-xs font-bold text-brand-500 dark:text-brand-400">
-              Edit Target
-            </ThemedText>
-          </Pressable>
+          <View className="flex-row flex-wrap items-center gap-2">
+            <Pressable
+              onPress={() => setCategoryCapsOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Manage category budget caps"
+              className="min-h-[44px] px-3.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-80"
+            >
+              <ThemedText className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+                Category Caps
+              </ThemedText>
+            </Pressable>
+
+            <Pressable
+              onPress={() => setModalOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Edit monthly budget target"
+              className="min-h-[44px] px-4 rounded-xl bg-brand-50 dark:bg-brand-950 border border-brand-500 dark:border-brand-400 items-center justify-center active:opacity-80"
+            >
+              <ThemedText className="text-xs font-bold text-brand-500 dark:text-brand-400">
+                Edit Target
+              </ThemedText>
+            </Pressable>
+          </View>
         </View>
       )}
 
@@ -91,6 +108,14 @@ export function MonthlyBudgetCard() {
         currentBudgetMinor={currentBudgetMinor}
         currency={currency}
         onClose={() => setModalOpen(false)}
+        onSaved={showSuccess}
+      />
+
+      <CategoryBudgetsModal
+        visible={categoryCapsOpen}
+        categories={categories}
+        currency={currency}
+        onClose={() => setCategoryCapsOpen(false)}
         onSaved={showSuccess}
       />
     </View>

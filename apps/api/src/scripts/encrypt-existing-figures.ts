@@ -12,12 +12,15 @@ import {
   type MoneyFieldContext,
 } from '../core/crypto/field-encryption';
 import type { AppDatabase } from '../core/db/client';
+import { setTenantContext } from '../core/db/tenant-context';
 import * as schema from '../core/db/schema';
 import {
   accounts,
+  categories,
   incomeSources,
   recurringCommitments,
   transactions,
+  users,
   userSettings,
 } from '../core/db/schema';
 
@@ -129,6 +132,20 @@ const TABLE_SPECS: readonly TableMigrationSpec<any>[] = [
     ],
   },
   {
+    tableName: 'categories',
+    table: categories,
+    getRowId: (row: typeof categories.$inferSelect) => row.id,
+    getWhere: (row: typeof categories.$inferSelect) =>
+      and(eq(categories.userId, row.userId), eq(categories.id, row.id)),
+    fields: [
+      {
+        prop: 'monthlyBudgetMinor',
+        column: 'monthly_budget_minor',
+        nullable: true,
+      },
+    ],
+  },
+  {
     tableName: 'transactions',
     table: transactions,
     getRowId: (row: typeof transactions.$inferSelect) => row.id,
@@ -145,7 +162,24 @@ const TABLE_SPECS: readonly TableMigrationSpec<any>[] = [
         eq(recurringCommitments.userId, row.userId),
         eq(recurringCommitments.id, row.id),
       ),
-    fields: [{ prop: 'amountMinor', column: 'amount_minor' }],
+    fields: [
+      { prop: 'amountMinor', column: 'amount_minor' },
+      {
+        prop: 'advanceCreditMinor',
+        column: 'advance_credit_minor',
+        nullable: true,
+      },
+      {
+        prop: 'previousAdvanceCreditMinor',
+        column: 'previous_advance_credit_minor',
+        nullable: true,
+      },
+      {
+        prop: 'lastAdvanceAmountMinor',
+        column: 'last_advance_amount_minor',
+        nullable: true,
+      },
+    ],
   },
   {
     tableName: 'income_sources',
@@ -172,6 +206,12 @@ export async function encryptExistingFiguresInDb(
   return db.transaction(async (tx) => {
     const summaries: TableEncryptionSummary[] = [];
 
+    const userRows = (await tx
+      .select({ id: users.id })
+      .from(users)) as Array<{ id: string }>;
+
+    const tenantIds = userRows.length > 0 ? userRows.map((u) => u.id) : [null];
+
     for (const spec of TABLE_SPECS) {
       const summary: TableEncryptionSummary = {
         table: spec.tableName,
@@ -182,38 +222,52 @@ export async function encryptExistingFiguresInDb(
         fieldsRekeyed: 0,
       };
 
-      const rows = (await tx.select().from(spec.table)) as Array<
-        Record<string, unknown> & { userId: string }
-      >;
-      summary.rowsScanned = rows.length;
-
-      for (const row of rows) {
-        const rowId = spec.getRowId(row);
-        const patch: Record<string, string> = {};
-
-        for (const field of spec.fields) {
-          const nextValue = processMoneyField(
-            row[field.prop],
-            {
-              userId: row.userId,
-              table: spec.tableName,
-              rowId,
-              column: field.column,
-            },
-            cipher,
-            options,
-            summary,
-            Boolean(field.nullable),
-          );
-          if (nextValue !== null) {
-            patch[field.prop] = nextValue;
-          }
+      for (const tenantId of tenantIds) {
+        if (tenantId !== null) {
+          await setTenantContext(tx, tenantId);
         }
 
-        if (Object.keys(patch).length > 0) {
-          summary.rowsUpdated += 1;
-          if (!options.dryRun) {
-            await tx.update(spec.table).set(patch).where(spec.getWhere(row));
+        const tableWithUserId = spec.table as unknown as {
+          userId: typeof users.id;
+        };
+        const rows = (await (tenantId !== null
+          ? tx
+              .select()
+              .from(spec.table)
+              .where(eq(tableWithUserId.userId, tenantId))
+          : tx.select().from(spec.table))) as Array<
+          Record<string, unknown> & { userId: string }
+        >;
+        summary.rowsScanned += rows.length;
+
+        for (const row of rows) {
+          const rowId = spec.getRowId(row);
+          const patch: Record<string, string> = {};
+
+          for (const field of spec.fields) {
+            const nextValue = processMoneyField(
+              row[field.prop],
+              {
+                userId: row.userId,
+                table: spec.tableName,
+                rowId,
+                column: field.column,
+              },
+              cipher,
+              options,
+              summary,
+              Boolean(field.nullable),
+            );
+            if (nextValue !== null) {
+              patch[field.prop] = nextValue;
+            }
+          }
+
+          if (Object.keys(patch).length > 0) {
+            summary.rowsUpdated += 1;
+            if (!options.dryRun) {
+              await tx.update(spec.table).set(patch).where(spec.getWhere(row));
+            }
           }
         }
       }

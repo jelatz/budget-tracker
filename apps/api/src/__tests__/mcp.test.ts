@@ -696,6 +696,9 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
       'record_obligation_advance',
       'pay_credit_card',
       'unpay_credit_card',
+      'get_debt_summary',
+      'update_monthly_budget',
+      'update_transaction',
     ]);
 
     // 9. Tool calls: get_budget_context, log_transaction (+ idempotency), list, delete, pay/unpay
@@ -1747,6 +1750,7 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
       'get_budget_context',
       'list_recent_transactions',
       'get_spending_summary',
+      'get_debt_summary',
     ]);
 
     // Read tool succeeds, write tools fail with insufficient_scope
@@ -2635,5 +2639,229 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
     }
     expect(syncRepo.pullState).not.toHaveBeenCalled();
     expect(transactionsRepo.deleteTransactionById).not.toHaveBeenCalled();
+  });
+
+  it('supports get_debt_summary, update_monthly_budget, update_transaction, and MoM + category caps in get_spending_summary', async () => {
+    let state = createInitialSyncDataState(new Date('2026-11-27T12:00:00.000Z'));
+    let revision = 4;
+    state.accounts = [
+      {
+        id: 'acc-cash',
+        name: 'Cash Wallet',
+        accountType: 'CASH',
+        icon: 'wallet',
+        color: '#10b981',
+        currency: 'PHP',
+        balanceMinor: 500_000,
+      },
+      {
+        id: 'acc-cc',
+        name: 'Main Card',
+        accountType: 'CREDIT_CARD',
+        icon: 'creditCard',
+        color: '#ef4444',
+        currency: 'PHP',
+        balanceMinor: -200_000,
+        dueDay: 15,
+      },
+    ];
+    state.categories = [
+      {
+        id: 'cat-food',
+        name: 'Food',
+        type: 'EXPENSE',
+        icon: '🍔',
+        color: '#ef4444',
+        usageCount: 2,
+        defaultOrder: 0,
+        isCustom: false,
+        monthlyBudgetMinor: 100_000,
+      },
+    ];
+    state.transactions = [
+      {
+        id: 'tx-nov-1',
+        type: 'EXPENSE',
+        amountMinor: 120_000,
+        currency: 'PHP',
+        accountId: 'acc-cash',
+        categoryId: 'cat-food',
+        merchant: 'Market',
+        occurredAt: '2026-11-10T12:00:00.000Z',
+        createdAt: '2026-11-10T12:00:00.000Z',
+      },
+      {
+        id: 'tx-oct-1',
+        type: 'EXPENSE',
+        amountMinor: 80_000,
+        currency: 'PHP',
+        accountId: 'acc-cash',
+        categoryId: 'cat-food',
+        merchant: 'Cafe',
+        occurredAt: '2026-10-12T12:00:00.000Z',
+        createdAt: '2026-10-12T12:00:00.000Z',
+      },
+      {
+        id: 'tx-linked',
+        type: 'EXPENSE',
+        amountMinor: 50_000,
+        currency: 'PHP',
+        accountId: 'acc-cash',
+        categoryId: 'cat-food',
+        commitmentId: 'com-1',
+        occurredAt: '2026-11-15T12:00:00.000Z',
+        createdAt: '2026-11-15T12:00:00.000Z',
+      },
+    ];
+
+    const syncRepo = {
+      pullState: vi.fn(async () => ({ revision, state })),
+      pushMutations: vi.fn(async (params: { mutations: Parameters<typeof applySyncMutations>[1] }) => {
+        state = applySyncMutations(state, params.mutations);
+        revision += 1;
+        return { revision, state, appliedOpIds: params.mutations.map((m) => m.opId), serverTime: '2026-11-27T12:00:00.000Z' };
+      }),
+    } as unknown as SyncRepository;
+    const transactionsRepo = {
+      updateTransaction: vi.fn(async (_uid: string, id: string, nextData: Omit<Transaction, 'id' | 'createdAt'>) => {
+        const idx = state.transactions.findIndex((t) => t.id === id);
+        if (idx < 0) return null;
+        const updated: Transaction = { ...state.transactions[idx]!, ...nextData };
+        state.transactions[idx] = updated;
+        revision += 1;
+        return { transaction: updated, revision };
+      }),
+      deleteTransactionById: vi.fn(),
+    } as unknown as TransactionsRepository;
+    const fixedNow = () => new Date('2026-11-27T12:00:00.000Z');
+
+    // Enriched get_spending_summary includes per-category budget progress and MoM delta
+    const summaryRes = await executeMcpTool(
+      'get_spending_summary',
+      {},
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:read'], now: fixedNow },
+    );
+    expect(summaryRes.isError).toBeUndefined();
+    const summary = summaryRes.structuredContent as {
+      monthOverMonth: { previousPeriod: string; previousExpenseMinor: number; expenseDeltaMinor: number; direction: string };
+      byCategory: Array<{ budgetMinor?: number; isOverBudget?: boolean }>;
+    };
+    expect(summary.monthOverMonth).toMatchObject({
+      previousPeriod: '2026-10',
+      previousExpenseMinor: 80_000,
+      expenseDeltaMinor: 90_000,
+      direction: 'up',
+    });
+    expect(summary.byCategory[0]?.budgetMinor).toBe(100_000);
+    expect(summary.byCategory[0]?.isOverBudget).toBe(true);
+
+    // get_debt_summary requires budget:read
+    const debtDenied = await executeMcpTool(
+      'get_debt_summary',
+      {},
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:write'], now: fixedNow },
+    );
+    expect(debtDenied.isError).toBe(true);
+    expect(debtDenied.structuredContent?.code).toBe('insufficient_scope');
+
+    const debtRes = await executeMcpTool(
+      'get_debt_summary',
+      {},
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:read'], now: fixedNow },
+    );
+    expect(debtRes.isError).toBeUndefined();
+    const debt = debtRes.structuredContent as {
+      creditCards: Array<{ name: string; totalCardDebtMinor: number }>;
+      totals: { totalDebtRemainingMinor: number };
+    };
+    expect(debt.creditCards).toHaveLength(1);
+    expect(debt.creditCards[0]?.name).toBe('Main Card');
+    expect(debt.totals.totalDebtRemainingMinor).toBe(200_000);
+
+    // update_monthly_budget: global + category set + category clear
+    const globalBudgetRes = await executeMcpTool(
+      'update_monthly_budget',
+      { amount: 3000 },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:write'], now: fixedNow },
+    );
+    expect(globalBudgetRes.isError).toBeUndefined();
+    expect(state.smartDefaults.monthlyBudgetMinor).toBe(300_000);
+
+    const catCapRes = await executeMcpTool(
+      'update_monthly_budget',
+      { category: 'Food', amount: 1500 },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:write'], now: fixedNow },
+    );
+    expect(catCapRes.isError).toBeUndefined();
+    expect(state.categories.find((c) => c.id === 'cat-food')?.monthlyBudgetMinor).toBe(150_000);
+    // Write-only response must NOT echo category.name
+    expect((catCapRes.structuredContent?.category as { name?: string }).name).toBeUndefined();
+    expect(catCapRes.content[0]?.text ?? '').not.toContain('Food');
+
+    // Write-only probe does NOT leak category names
+    const catProbe = await executeMcpTool(
+      'update_monthly_budget',
+      { category: '__missing__', amount: 500 },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:write'], now: fixedNow },
+    );
+    expect(catProbe.isError).toBe(true);
+    expect(catProbe.structuredContent?.availableCategories).toBeUndefined();
+    expect(catProbe.content[0]?.text ?? '').not.toContain('Food');
+
+    const catClearRes = await executeMcpTool(
+      'update_monthly_budget',
+      { category: 'Food', amount: null },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:write'], now: fixedNow },
+    );
+    expect(catClearRes.isError).toBeUndefined();
+    expect(state.categories.find((c) => c.id === 'cat-food')?.monthlyBudgetMinor).toBeUndefined();
+
+    // update_transaction edits unlinked entry; write-only token does NOT receive untouched fields
+    const editRes = await executeMcpTool(
+      'update_transaction',
+      { transactionId: 'tx-nov-1', amount: 950.5, merchant: 'Supermarket', note: null },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:write'], now: fixedNow },
+    );
+    expect(editRes.isError).toBeUndefined();
+    expect(editRes.structuredContent?.updated).toBe(true);
+    expect(editRes.structuredContent?.transaction).toBeUndefined();
+    expect(state.transactions.find((t) => t.id === 'tx-nov-1')?.amountMinor).toBe(95_050);
+    expect(state.transactions.find((t) => t.id === 'tx-nov-1')?.merchant).toBe('Supermarket');
+
+    // Cross-currency TRANSFER edit rejected before calling transactionsRepo
+    state.accounts.push({
+      id: 'acc-usd',
+      name: 'USD Bank',
+      accountType: 'BANK',
+      icon: 'wallet',
+      color: '#3b82f6',
+      currency: 'USD',
+      balanceMinor: 10_000,
+    });
+    state.transactions.push({
+      id: 'tx-tr-1',
+      type: 'TRANSFER',
+      amountMinor: 10_000,
+      currency: 'PHP',
+      accountId: 'acc-cash',
+      toAccountId: 'acc-cc',
+      occurredAt: '2026-11-12T12:00:00.000Z',
+      createdAt: '2026-11-12T12:00:00.000Z',
+    });
+    const xCurrencyRes = await executeMcpTool(
+      'update_transaction',
+      { transactionId: 'tx-tr-1', toAccount: 'acc-usd' },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:read', 'budget:write'], now: fixedNow },
+    );
+    expect(xCurrencyRes.isError).toBe(true);
+    expect(xCurrencyRes.content[0]?.text ?? '').toContain('Cross-currency');
+
+    const linkedEdit = await executeMcpTool(
+      'update_transaction',
+      { transactionId: 'tx-linked', amount: 100 },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:write'], now: fixedNow },
+    );
+    expect(linkedEdit.isError).toBe(true);
+    expect(linkedEdit.content[0]?.text ?? '').toContain('linked');
   });
 });

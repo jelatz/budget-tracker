@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { AppDatabase } from '../core/db/client';
 import {
   accounts,
+  categories,
   incomeSources,
   recurringCommitments,
   transactions,
@@ -175,12 +176,28 @@ describe('AES-256-GCM monetary field encryption', () => {
         ],
       ],
       [
+        categories,
+        [
+          { userId: 'user-1', id: 'cat-food', monthlyBudgetMinor: '50000' },
+          { userId: 'user-1', id: 'cat-misc', monthlyBudgetMinor: null },
+        ],
+      ],
+      [
         transactions,
         [{ userId: 'user-1', id: 'tx-1', amountMinor: '4500' }],
       ],
       [
         recurringCommitments,
-        [{ userId: 'user-1', id: 'rc-1', amountMinor: '150000' }],
+        [
+          {
+            userId: 'user-1',
+            id: 'rc-1',
+            amountMinor: '150000',
+            advanceCreditMinor: '50000',
+            previousAdvanceCreditMinor: '25000',
+            lastAdvanceAmountMinor: '25000',
+          },
+        ],
       ],
       [
         incomeSources,
@@ -234,12 +251,12 @@ describe('AES-256-GCM monetary field encryption', () => {
     const drySummary = await encryptExistingFiguresInDb(mockDb, cipherA, {
       dryRun: true,
     });
-    expect(drySummary.reduce((sum, t) => sum + t.fieldsEncrypted, 0)).toBe(10);
+    expect(drySummary.reduce((sum, t) => sum + t.fieldsEncrypted, 0)).toBe(14);
     expect(store.get(accounts)![0]!.balanceMinor).toBe('123450');
 
     const firstRun = await encryptExistingFiguresInDb(mockDb, cipherA);
-    expect(firstRun.reduce((sum, t) => sum + t.fieldsEncrypted, 0)).toBe(10);
-    expect(firstRun.reduce((sum, t) => sum + t.rowsUpdated, 0)).toBe(7);
+    expect(firstRun.reduce((sum, t) => sum + t.fieldsEncrypted, 0)).toBe(14);
+    expect(firstRun.reduce((sum, t) => sum + t.rowsUpdated, 0)).toBe(8);
 
     expect(
       cipherA.decrypt(String(store.get(accounts)![0]!.balanceMinor), {
@@ -283,7 +300,7 @@ describe('AES-256-GCM monetary field encryption', () => {
     const secondRun = await encryptExistingFiguresInDb(mockDb, cipherA);
     expect(secondRun.reduce((sum, t) => sum + t.fieldsEncrypted, 0)).toBe(0);
     expect(secondRun.reduce((sum, t) => sum + t.rowsUpdated, 0)).toBe(0);
-    expect(secondRun.reduce((sum, t) => sum + t.fieldsAlreadyEncrypted, 0)).toBe(10);
+    expect(secondRun.reduce((sum, t) => sum + t.fieldsAlreadyEncrypted, 0)).toBe(14);
 
     const rekeyIndexByTable = new Map<unknown, number>();
     mockTx.update = (table: unknown) => ({
@@ -301,6 +318,6 @@ describe('AES-256-GCM monetary field encryption', () => {
     const rekeyRun = await encryptExistingFiguresInDb(mockDb, cipherB, {
       rekey: true,
     });
-    expect(rekeyRun.reduce((sum, t) => sum + t.fieldsRekeyed, 0)).toBe(10);
+    expect(rekeyRun.reduce((sum, t) => sum + t.fieldsRekeyed, 0)).toBe(14);
   });
 });

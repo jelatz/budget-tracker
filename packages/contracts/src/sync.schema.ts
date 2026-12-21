@@ -87,6 +87,12 @@ export const syncMutationSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     ...baseMutationFields,
+    type: z.literal('category.updateBudget'),
+    categoryId: z.string().min(1),
+    monthlyBudgetMinor: positiveAmountMinorSchema.nullable(),
+  }),
+  z.object({
+    ...baseMutationFields,
     type: z.literal('incomeSource.upsert'),
     source: incomeSourceSchema,
   }),
