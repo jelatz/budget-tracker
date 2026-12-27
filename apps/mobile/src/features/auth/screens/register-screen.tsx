@@ -77,7 +77,7 @@ export function RegisterScreen() {
                 }}
               />
 
-              <View className="flex-row items-center justify-center mt-6 pt-5 border-t border-ledger-border dark:border-ledger-border-dark">
+              <View className="flex-row items-center justify-center mt-5 pt-3 border-t border-ledger-border dark:border-ledger-border-dark">
                 <ThemedText className="text-sm text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
                   Already have an account?{' '}
                 </ThemedText>
@@ -86,7 +86,7 @@ export function RegisterScreen() {
                   accessibilityRole="button"
                   accessibilityLabel="Sign In"
                   hitSlop={{ top: 12, bottom: 12, left: 10, right: 10 }}
-                  className="py-1 active:opacity-75">
+                  className="min-h-[44px] min-w-[44px] px-1.5 justify-center active:opacity-75">
                   <ThemedText className="text-sm font-semibold text-brand-500 dark:text-brand-400">
                     Sign In
                   </ThemedText>

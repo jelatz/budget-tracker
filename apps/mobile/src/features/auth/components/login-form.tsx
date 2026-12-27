@@ -116,7 +116,7 @@ export function LoginForm({ onSuccess }: LoginFormProps) {
           Password
         </ThemedText>
         <View
-          className={`h-12 px-4 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border ${
+          className={`h-12 pl-4 pr-1 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border ${
             passwordError
               ? 'border-ledger-terracotta dark:border-ledger-terracotta-dark'
               : 'border-ledger-border dark:border-ledger-border-dark'
@@ -146,7 +146,7 @@ export function LoginForm({ onSuccess }: LoginFormProps) {
             accessibilityRole="button"
             accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            className="ml-2 py-1 px-1.5 active:opacity-70">
+            className="ml-1 min-h-[44px] min-w-[44px] px-3 items-center justify-center active:opacity-70">
             <ThemedText className="text-xs font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
               {showPassword ? 'Hide' : 'Show'}
             </ThemedText>
