@@ -125,15 +125,15 @@ export function SafeToSpendCard({
           accessibilityLabel="Liquid Cash"
           className="flex-row items-center justify-between gap-2"
         >
-          <ThemedText className="text-xs font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+          <ThemedText className="flex-1 text-xs font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
             Liquid cash (Bank, E-Wallet, Cash)
           </ThemedText>
           <ThemedText
             numeric
             style={TABULAR_NUMS_STYLE}
-            className="text-xs font-bold text-ledger-pine dark:text-ledger-pine-dark"
+            className="shrink-0 text-xs font-bold text-ledger-pine dark:text-ledger-pine-dark"
           >
-            +{formatMinorUnits(metrics.totalLiquidBalanceMinor, currency)}
+            {`+${formatMinorUnits(metrics.totalLiquidBalanceMinor, currency)}`}
           </ThemedText>
         </Pressable>
 
@@ -144,27 +144,27 @@ export function SafeToSpendCard({
           accessibilityLabel="Obligations due before next payday"
           className="flex-row items-center justify-between gap-2"
         >
-          <ThemedText className="text-xs font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+          <ThemedText className="flex-1 text-xs font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
             Due before payday (Cards, Loans, Bills)
           </ThemedText>
           <ThemedText
             numeric
             style={TABULAR_NUMS_STYLE}
-            className="text-xs font-bold text-ledger-terracotta dark:text-ledger-terracotta-dark"
+            className="shrink-0 text-xs font-bold text-ledger-terracotta dark:text-ledger-terracotta-dark"
           >
-            -{formatMinorUnits(metrics.dueBeforeNextPaydayMinor, currency)}
+            {`-${formatMinorUnits(metrics.dueBeforeNextPaydayMinor, currency)}`}
           </ThemedText>
         </Pressable>
 
         {metrics.dueLaterThisMonthMinor > 0 ? (
           <View className="flex-row items-center justify-between gap-2 pt-1.5 border-t border-ledger-border dark:border-ledger-border-dark">
-            <ThemedText className="text-[11px] text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+            <ThemedText className="flex-1 text-[11px] text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
               Due later after next payday
             </ThemedText>
             <ThemedText
               numeric
               style={TABULAR_NUMS_STYLE}
-              className="text-[11px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
+              className="shrink-0 text-[11px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
             >
               {formatMinorUnits(metrics.dueLaterThisMonthMinor, currency)}
             </ThemedText>

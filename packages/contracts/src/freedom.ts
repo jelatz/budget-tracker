@@ -366,7 +366,7 @@ export function computeFinancialFreedomMetrics(
     {
       stage: 4,
       key: 'FREEDOM_READY',
-      label: 'Freedom Ready',
+      label: 'Freedom',
       description: 'Direct debt-free surplus into long-term assets.',
       status: currentStage === 4 ? 'CURRENT' : 'UPCOMING',
       progressPercent: currentStage === 4 ? 100 : 0,
