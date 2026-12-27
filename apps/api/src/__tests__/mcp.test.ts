@@ -140,6 +140,7 @@ function createTestHarness(options?: {
     async updatePasswordAndRevokeOtherSessions() {
       return false;
     },
+    async updatePasswordHash() {},
   };
 
   const syncRepo: SyncRepository = {
@@ -1932,6 +1933,7 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
       async updatePasswordAndRevokeOtherSessions() {
         return false;
       },
+      async updatePasswordHash() {},
     };
     const emptySyncRepo: SyncRepository = {
       async getUserRevision() {
@@ -2132,6 +2134,7 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
       async updatePasswordAndRevokeOtherSessions() {
         return false;
       },
+      async updatePasswordHash() {},
     };
     const state = createInitialSyncDataState();
     state.accounts.push({
@@ -2863,5 +2866,243 @@ describe('MCP OAuth 2.1 + StreamableHTTP Server', () => {
     );
     expect(linkedEdit.isError).toBe(true);
     expect(linkedEdit.content[0]?.text ?? '').toContain('linked');
+  });
+
+  it('rejects oversized MCP JSON-RPC batch arrays (>20 items) with HTTP 400 / -32600', async () => {
+    const { app, seedUser } = createTestHarness({
+      mcpOAuthSecret: 'test-mcp-secret-32-chars-minimum-xyz',
+      publicApiOrigin: 'https://budget.example.com',
+    });
+    await seedUser();
+
+    const regRes = await app.request('https://budget.example.com/oauth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Batch Test Client',
+        redirect_uris: ['https://gemini.google.com/callback'],
+        token_endpoint_auth_method: 'client_secret_post',
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const regJson = (await regRes.json()) as {
+      client_id: string;
+      client_secret: string;
+    };
+
+    const { verifier, challenge } = pkcePair('batch-pkce-verifier-0123456789abcdefghijk');
+    const authUrl = new URL('https://budget.example.com/oauth/authorize');
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', regJson.client_id);
+    authUrl.searchParams.set('redirect_uri', 'https://gemini.google.com/callback');
+    authUrl.searchParams.set('code_challenge', challenge);
+    authUrl.searchParams.set('code_challenge_method', 'S256');
+    authUrl.searchParams.set('scope', 'budget:read');
+    const getAuthRes = await app.request(authUrl.toString());
+    const authHtml = await getAuthRes.text();
+    const csrfCookie = extractCookiePair(getAuthRes, 'bt_oauth_csrf');
+    const csrfToken = extractHiddenInput(authHtml, 'csrf_token');
+
+    const approveRes = await app.request('https://budget.example.com/oauth/authorize', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: csrfCookie,
+      },
+      body: new URLSearchParams({
+        csrf_token: csrfToken,
+        client_id: regJson.client_id,
+        redirect_uri: 'https://gemini.google.com/callback',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state: '',
+        scope: 'budget:read',
+        resource: '',
+        email: 'alice@example.com',
+        password: 'CorrectHorseBattery99!',
+        decision: 'approve',
+      }).toString(),
+    });
+    expect(approveRes.status).toBe(200);
+    const code = new URL(extractMetaRefreshUrl(await approveRes.text())).searchParams.get(
+      'code',
+    )!;
+
+    const tokenRes = await app.request('https://budget.example.com/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: 'https://gemini.google.com/callback',
+        client_id: regJson.client_id,
+        client_secret: regJson.client_secret,
+        code_verifier: verifier,
+      }).toString(),
+    });
+    expect(tokenRes.status).toBe(200);
+    const { access_token: accessToken } = (await tokenRes.json()) as {
+      access_token: string;
+    };
+
+    const oversizedBatch = Array.from({ length: 21 }, (_, idx) => ({
+      jsonrpc: '2.0',
+      id: idx + 1,
+      method: 'tools/list',
+    }));
+
+    const res = await app.request('https://budget.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(oversizedBatch),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error?: { code?: number } };
+    expect(body.error?.code).toBe(-32600);
+  });
+
+  it('returns CONFLICT on stale update_transaction revision and deduplicates 23505 log_transaction race', async () => {
+    const fixedNow = () => new Date('2026-11-27T12:00:00.000Z');
+    const state = createInitialSyncDataState(fixedNow());
+    state.accounts = [
+      {
+        id: 'acc-cash',
+        name: 'Cash',
+        accountType: 'CASH',
+        icon: 'wallet',
+        color: '#10b981',
+        currency: 'PHP',
+        balanceMinor: 500_000,
+      },
+    ];
+    state.transactions = [
+      {
+        id: 'tx-race-1',
+        type: 'EXPENSE',
+        amountMinor: 10_000,
+        currency: 'PHP',
+        accountId: 'acc-cash',
+        categoryId: 'cat-daily-living',
+        merchant: 'Cafe',
+        occurredAt: '2026-11-25T12:00:00.000Z',
+        createdAt: '2026-11-25T12:00:00.000Z',
+      },
+    ];
+    const revision = 7;
+
+    const syncRepo: SyncRepository = {
+      async getUserRevision() {
+        return revision;
+      },
+      async pullState() {
+        return { revision, state };
+      },
+      async pushMutations() {
+        throw new AppError('INTERNAL_ERROR', 'Unexpected push');
+      },
+    };
+
+    const transactionsRepo: TransactionsRepository = {
+      async listTransactions() {
+        return { transactions: state.transactions, total: state.transactions.length, revision };
+      },
+      async getTransactionById(_userId, id) {
+        const tx = state.transactions.find((t) => t.id === id);
+        return tx ? { transaction: tx, revision } : null;
+      },
+      async createTransaction() {
+        throw new AppError('CONFLICT', 'Transaction with this ID already exists.');
+      },
+      async updateTransaction(_userId, _id, _nextData, opts) {
+        if (opts?.expectedRevision !== undefined && opts.expectedRevision !== revision - 1) {
+          throw new AppError(
+            'CONFLICT',
+            'Your data changed concurrently. Refresh and retry the update.',
+          );
+        }
+        return null;
+      },
+      async deleteTransactionById() {
+        return null;
+      },
+      async clearAllTransactions() {
+        return { clearedCount: 0, revision };
+      },
+    };
+
+    // Simulate stale revision drift on update_transaction
+    const staleRes = await executeMcpTool(
+      'update_transaction',
+      { transactionId: 'tx-race-1', amount: 250 },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:write'], now: fixedNow },
+    );
+    expect(staleRes.isError).toBe(true);
+    expect(staleRes.content[0]?.text ?? '').toContain('concurrently');
+
+    // Simulate concurrent idempotent create conflict -> deduplicated: true & redacted for write-only
+    const deterministicId = `tx-mcp-${createHash('sha256')
+      .update('u-1:idem-race-1')
+      .digest('hex')
+      .slice(0, 24)}`;
+    state.transactions.push({
+      id: deterministicId,
+      type: 'EXPENSE',
+      amountMinor: 12_300,
+      currency: 'PHP',
+      accountId: 'acc-cash',
+      categoryId: 'cat-daily-living',
+      merchant: 'Secret Merchant',
+      occurredAt: '2026-11-27T12:00:00.000Z',
+      createdAt: '2026-11-27T12:00:00.000Z',
+    });
+
+    let getCount = 0;
+    transactionsRepo.getTransactionById = async (_userId, id) => {
+      getCount += 1;
+      if (getCount === 1) {
+        return null; // initial pre-insert check missed the racing writer
+      }
+      const tx = state.transactions.find((t) => t.id === id);
+      return tx ? { transaction: tx, revision } : null;
+    };
+
+    const dupRes = await executeMcpTool(
+      'log_transaction',
+      {
+        type: 'EXPENSE',
+        amount: 123,
+        account: 'Cash',
+        category: 'Daily Living',
+        idempotencyKey: 'idem-race-1',
+      },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:write'], now: fixedNow },
+    );
+    expect(dupRes.isError).toBeUndefined();
+    expect(dupRes.structuredContent?.deduplicated).toBe(true);
+    expect(dupRes.structuredContent?.transaction).toBeUndefined();
+    expect(dupRes.content[0]?.text ?? '').not.toContain('Secret Merchant');
+
+    // Non-deduplicated write-only log_transaction must also redact transaction & account names
+    transactionsRepo.createTransaction = async (_userId, txData) => ({
+      transaction: txData,
+      revision: revision + 1,
+    });
+    const freshWriteOnlyRes = await executeMcpTool(
+      'log_transaction',
+      {
+        type: 'EXPENSE',
+        amount: 45,
+        account: 'Cash',
+        category: 'Daily Living',
+      },
+      { userId: 'u-1', syncRepo, transactionsRepo, scopes: ['budget:write'], now: fixedNow },
+    );
+    expect(freshWriteOnlyRes.isError).toBeUndefined();
+    expect(freshWriteOnlyRes.structuredContent?.deduplicated).toBe(false);
+    expect(freshWriteOnlyRes.structuredContent?.transaction).toBeUndefined();
+    expect(freshWriteOnlyRes.content[0]?.text ?? '').not.toContain('Cash');
   });
 });

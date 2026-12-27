@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { ensureRuntimeDbRoleChecked, getPool } from './client';
 
 /**
  * Sets transaction-local `app.current_user_id` so Postgres FORCE ROW LEVEL SECURITY
@@ -15,6 +16,12 @@ export async function setTenantContext(
       return;
     }
     throw new Error('Cannot set tenant context: transaction does not support SQL execution.');
+  }
+  if (process.env.ENFORCE_RLS_RUNTIME_ROLE === 'true') {
+    const pool = getPool();
+    if (pool) {
+      await ensureRuntimeDbRoleChecked(pool);
+    }
   }
   await tx.execute(sql`SELECT set_config('app.current_user_id', ${userId}, true)`);
 }

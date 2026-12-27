@@ -5,6 +5,7 @@ import {
   transactionSchema,
   type Account,
 } from '@repo/contracts';
+import { AppError } from '../../../core/errors';
 import {
   decimalAmountToMinorUnits,
   deleteTransactionArgsSchema,
@@ -248,6 +249,14 @@ export async function handleTransactionTool(
           deterministicId,
         );
         if (existing) {
+          if (!canRead) {
+            return toolSuccess({
+              deduplicated: true,
+              revision: existing.revision,
+              transactionId: existing.transaction.id,
+              summary: `Transaction ${existing.transaction.id} was already logged.`,
+            });
+          }
           return toolSuccess({
             deduplicated: true,
             revision: existing.revision,
@@ -271,7 +280,44 @@ export async function handleTransactionTool(
         createdAt: getNow().toISOString(),
       });
 
-      const created = await deps.transactionsRepo.createTransaction(deps.userId, tx);
+      let created: { transaction: typeof tx; revision: number };
+      try {
+        created = await deps.transactionsRepo.createTransaction(deps.userId, tx);
+      } catch (error: unknown) {
+        const isConflict =
+          error instanceof AppError && error.code === 'CONFLICT';
+        if (input.idempotencyKey && isConflict) {
+          const existing = await deps.transactionsRepo.getTransactionById(
+            deps.userId,
+            deterministicId,
+          );
+          if (existing) {
+            if (!canRead) {
+              return toolSuccess({
+                deduplicated: true,
+                revision: existing.revision,
+                transactionId: existing.transaction.id,
+                summary: `Transaction ${existing.transaction.id} was already logged.`,
+              });
+            }
+            return toolSuccess({
+              deduplicated: true,
+              revision: existing.revision,
+              transaction: existing.transaction,
+              summary: `Already logged ${existing.transaction.type.toLowerCase()} of ${formatMinorUnits(existing.transaction.amountMinor, existing.transaction.currency)} on ${sourceAccount.name}.`,
+            });
+          }
+        }
+        throw error;
+      }
+      if (!canRead) {
+        return toolSuccess({
+          deduplicated: false,
+          revision: created.revision,
+          transactionId: created.transaction.id,
+          summary: `Logged transaction ${created.transaction.id}.`,
+        });
+      }
       return toolSuccess({
         deduplicated: false,
         revision: created.revision,
@@ -570,11 +616,22 @@ export async function handleTransactionTool(
       }
 
       const { id: _id, createdAt: _createdAt, ...nextData } = candidateParse.data;
-      const updated = await deps.transactionsRepo.updateTransaction(
-        deps.userId,
-        existing.id,
-        nextData,
-      );
+      let updated: Awaited<
+        ReturnType<typeof deps.transactionsRepo.updateTransaction>
+      >;
+      try {
+        updated = await deps.transactionsRepo.updateTransaction(
+          deps.userId,
+          existing.id,
+          nextData,
+          { expectedRevision: pulled.revision },
+        );
+      } catch (error: unknown) {
+        if (error instanceof AppError && error.code === 'CONFLICT') {
+          return toolError(error.message);
+        }
+        throw error;
+      }
       if (!updated) {
         return toolError(`Transaction "${input.transactionId}" not found.`);
       }

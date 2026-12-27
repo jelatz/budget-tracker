@@ -21,10 +21,15 @@ import {
 } from './handler';
 import type { AuthRepository } from './repository';
 
+export interface AuthRoutesOptions {
+  allowDemoEndpoint?: () => boolean;
+  enforceEmailRateLimit?: (email: string) => Promise<void>;
+}
+
 export function createAuthRoutes(
   authRepo: AuthRepository,
   requireAuth: MiddlewareHandler<{ Variables: AuthEnvVariables }>,
-  options?: { allowDemoEndpoint?: () => boolean },
+  options?: AuthRoutesOptions,
 ) {
   return new Hono<{ Variables: AuthEnvVariables }>()
     .post('/v1/auth/register', async (c) => {
@@ -35,6 +40,9 @@ export function createAuthRoutes(
     })
     .post('/v1/auth/login', async (c) => {
       const body = await parseJsonBody(c, loginInputSchema);
+      if (options?.enforceEmailRateLimit) {
+        await options.enforceEmailRateLimit(body.email);
+      }
       const session = await handleLogin(authRepo, body);
       setSessionCookie(c, session.token);
       return c.json(session);

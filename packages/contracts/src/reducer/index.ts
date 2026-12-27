@@ -5,6 +5,8 @@ import {
   createInitialSyncDataState,
   formatAccountLinkedErrorMessage,
   getAccountLinkedRecords,
+  isTransactionLinkedForDelete,
+  isTransactionLinkedForEdit,
   type AccountLinkedRecordsSummary,
 } from './helpers';
 import { applyIncomeOrBackupMutation } from './income-and-backup';
@@ -14,6 +16,8 @@ export {
   createInitialSyncDataState,
   formatAccountLinkedErrorMessage,
   getAccountLinkedRecords,
+  isTransactionLinkedForDelete,
+  isTransactionLinkedForEdit,
   type AccountLinkedRecordsSummary,
 };
 

@@ -10,8 +10,11 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { isSecureCookieRequest } from '../../core/auth/cookie';
 import {
+  DUMMY_PASSWORD_HASH,
   generateSessionToken,
+  hashPassword,
   hashSessionToken,
+  needsPasswordRehash,
   verifyPassword,
 } from '../../core/auth/crypto';
 import {
@@ -20,8 +23,8 @@ import {
   OAUTH_REFRESH_TOKEN_PREFIX,
 } from '../../core/auth/middleware';
 import { getEnv, parseMcpAllowedRedirectUris } from '../../core/env';
+import { AppError } from '../../core/errors';
 import { logWarn } from '../../core/logger';
-import { DUMMY_PASSWORD_HASH } from '../auth/handler';
 import type { AuthRepository } from '../auth/repository';
 
 const ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
@@ -102,6 +105,7 @@ export interface McpOAuthDependencies {
   getPreviousSigningSecret?: () => string | undefined;
   getStaticClient?: () => McpStaticOAuthClient | undefined;
   getPublicOrigin?: () => string | undefined;
+  enforceEmailRateLimit?: (email: string) => Promise<void>;
 }
 
 type ResolvedOAuthClient =
@@ -1166,6 +1170,29 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
         return renderInvalidCredentials('Please enter both your email and password.');
       }
 
+      if (password.length > 128) {
+        return renderInvalidCredentials('Invalid email or password.');
+      }
+
+      if (deps.enforceEmailRateLimit) {
+        try {
+          await deps.enforceEmailRateLimit(email);
+        } catch (error: unknown) {
+          if (error instanceof AppError && error.code === 'RATE_LIMITED') {
+            if (error.retryAfterSeconds !== undefined) {
+              c.header('Retry-After', String(error.retryAfterSeconds));
+            }
+            return c.html(
+              renderAuthorizeErrorPage(
+                'Too many login attempts for this account. Please try again later.',
+              ),
+              429,
+            );
+          }
+          throw error;
+        }
+      }
+
       const userRecord = await deps.authRepo.findUserByEmail(email);
       if (!userRecord) {
         await verifyPassword(password, DUMMY_PASSWORD_HASH);
@@ -1173,6 +1200,14 @@ export function createMcpOAuthRoutes(deps: McpOAuthDependencies) {
       }
       if (!(await verifyPassword(password, userRecord.passwordHash))) {
         return renderInvalidCredentials('Invalid email or password.');
+      }
+      if (needsPasswordRehash(userRecord.passwordHash)) {
+        try {
+          const upgradedHash = await hashPassword(password);
+          await deps.authRepo.updatePasswordHash(userRecord.user.id, upgradedHash);
+        } catch {
+          // Best-effort upgrade; never block a valid authorization on rehash persistence failure.
+        }
       }
 
       const code = signJsonToken(codeKey, OAUTH_CODE_TOKEN_PREFIX, {

@@ -11,20 +11,20 @@ import {
   type RegisterInput,
 } from '@repo/contracts';
 import {
+  DUMMY_PASSWORD_HASH,
   generateSessionToken,
   hashPassword,
   hashSessionToken,
+  needsPasswordRehash,
   verifyPassword,
 } from '../../core/auth/crypto';
 import type { AuthenticatedSession } from '../../core/auth/middleware';
 import { AppError } from '../../core/errors';
 import type { AuthRepository } from './repository';
 
-const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export { DUMMY_PASSWORD_HASH };
 
-// Precomputed valid scrypt format string used solely to equalize login timing on unknown emails.
-export const DUMMY_PASSWORD_HASH =
-  'scrypt$00000000000000000000000000000000$' + '0'.repeat(128);
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 function buildSessionExpiry(): Date {
   return new Date(Date.now() + SESSION_TTL_MS);
@@ -89,6 +89,15 @@ export async function handleLogin(
   const valid = await verifyPassword(input.password, existing.passwordHash);
   if (!valid) {
     throw new AppError('UNAUTHORIZED', 'Invalid email or password.');
+  }
+
+  if (needsPasswordRehash(existing.passwordHash)) {
+    try {
+      const upgradedHash = await hashPassword(input.password);
+      await repo.updatePasswordHash(existing.user.id, upgradedHash);
+    } catch {
+      // Best-effort upgrade; never block a valid login on rehash persistence failure.
+    }
   }
 
   const sessionId = randomUUID();

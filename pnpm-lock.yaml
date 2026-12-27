@@ -202,7 +202,7 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: ^2.1.9
-        version: 2.1.9(hono@4.13.19)
+        version: 2.1.9(hono@4.13.28)
       '@repo/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -210,8 +210,8 @@ importers:
         specifier: ^0.45.4
         version: 0.45.4(@types/pg@8.23.1)(expo-sqlite@58.0.18(expo@58.0.26)(react-native@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0))(pg@8.23.1)
       hono:
-        specifier: ^4.13.19
-        version: 4.13.19
+        specifier: ^4.13.26
+        version: 4.13.28
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -3135,8 +3135,8 @@ packages:
   hermes-parser@0.36.1:
     resolution: {integrity: sha512-GApNk4zLHi2UWoWZZkx7LNCOSzLSc5lB55pZ/PhK7ycFeg7u5LcF88p/WbpIi1XUDtE0MpHE3uRR3u3KB7TjSQ==}
 
-  hono@4.13.19:
-    resolution: {integrity: sha512-KmXvQAXwcAHV+muzbIwoJ23niEB5nMoDVr9WcRkU8mvjUECm/1+7v4Jgp7P7a+H6MLFrh+vXrGonGrGS+RQfkA==}
+  hono@4.13.28:
+    resolution: {integrity: sha512-LasKPaq2ZPkVTAOZj374th7lD1UXJx3Pl6dBmGzMi1KAoLd9JIiRABP8mlA3oKKF5JQmVD3EtBMUjVY6CtCwtw==}
     engines: {node: '>=16.9.0'}
 
   hookified@1.15.1:
@@ -5869,9 +5869,9 @@ snapshots:
       chalk: 4.1.2
       js-yaml: 4.3.2
 
-  '@hono/node-server@2.1.9(hono@4.13.19)':
+  '@hono/node-server@2.1.9(hono@4.13.28)':
     dependencies:
-      hono: 4.13.19
+      hono: 4.13.28
 
   '@humanfs/core@0.19.2':
     dependencies:
@@ -7521,7 +7521,7 @@ snapshots:
     dependencies:
       hermes-estree: 0.36.1
 
-  hono@4.13.19: {}
+  hono@4.13.28: {}
 
   hookified@1.15.1: {}
 

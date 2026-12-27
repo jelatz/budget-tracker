@@ -19,6 +19,25 @@ const MAX_SCRYPT_R = 16;
 const MIN_SCRYPT_P = 1;
 const MAX_SCRYPT_P = 4;
 
+// Precomputed valid hardened scrypt format string used solely to equalize login timing on unknown emails.
+export const DUMMY_PASSWORD_HASH = `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${'0'.repeat(32)}$${'0'.repeat(KEY_LENGTH * 2)}`;
+
+/**
+ * Returns true when a stored password hash uses the legacy 3-part format or a
+ * weaker scrypt cost parameter than the current default.
+ */
+export function needsPasswordRehash(storedHash: string): boolean {
+  const parts = storedHash.split('$');
+  if (parts.length === 3 && parts[0] === 'scrypt') {
+    return true;
+  }
+  if (parts.length === 6 && parts[0] === 'scrypt') {
+    const n = Number(parts[1]);
+    return !Number.isInteger(n) || n < SCRYPT_N;
+  }
+  return false;
+}
+
 function deriveScrypt(
   password: string,
   salt: string,

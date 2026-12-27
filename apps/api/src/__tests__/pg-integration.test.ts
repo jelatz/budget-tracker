@@ -20,6 +20,7 @@ import {
   users,
   userSettings,
 } from '../core/db/schema';
+import { inspectRuntimeDbRole } from '../core/db/client';
 import { setTenantContext } from '../core/db/tenant-context';
 import { createPgRateLimitStore } from '../core/rate-limit';
 
@@ -174,6 +175,48 @@ describe.skipIf(!DATABASE_URL_TEST)('real Postgres integration (migrations, RLS,
         const hidden = await tx.select().from(accounts);
         expect(hidden).toHaveLength(0);
       });
+
+      // Empty-string GUC INSERT must also fail under NULLIF policy (42501)
+      await expect(
+        db.transaction(async (tx) => {
+          await tx.execute(sql`SET LOCAL ROLE rls_app_user`);
+          await tx.execute(sql`SELECT set_config('app.current_user_id', '', true)`);
+          await tx.insert(accounts).values({
+            userId: '',
+            id: `empty-${Date.now()}`,
+            name: 'Empty Tenant',
+            accountType: 'CASH',
+            icon: '💵',
+            color: '#1B4332',
+            currency: 'PHP',
+            balanceMinor: '0',
+            sortOrder: 99,
+          });
+        }),
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // Direct non-superuser login role inspection + rate_limits write access
+      await db.execute(
+        sql`ALTER ROLE rls_app_user WITH LOGIN PASSWORD 'rls_ci_test_only_pw'`,
+      );
+      const appUrl = new URL(DATABASE_URL_TEST!);
+      appUrl.username = 'rls_app_user';
+      appUrl.password = 'rls_ci_test_only_pw';
+      const appPool = new Pool({ connectionString: appUrl.toString() });
+      try {
+        const roleInfo = await inspectRuntimeDbRole(appPool);
+        expect(roleInfo).toEqual({
+          role: 'rls_app_user',
+          isSuperuser: false,
+          canBypassRls: false,
+        });
+        const appRlStore = createPgRateLimitStore(() => appPool);
+        const appHit = await appRlStore.increment(`${rlKey}:app`, 60_000, Date.now());
+        expect(appHit.count).toBe(1);
+      } finally {
+        await appPool.end();
+        await db.delete(rateLimits).where(eq(rateLimits.key, `${rlKey}:app`));
+      }
 
       // Atomic PG rate limiting
       const rlStore = createPgRateLimitStore(() => pool);

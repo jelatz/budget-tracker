@@ -131,14 +131,20 @@ export async function handleObligationTool(
       const isAdvance = input.advance === true || requestedCycles > 1;
 
       if (isCommitmentPaidOff(commitment)) {
-        return toolError(`"${commitment.name}" is already paid off.`);
+        return toolError(
+          canRead
+            ? `"${commitment.name}" is already paid off.`
+            : 'The selected obligation is already paid off.',
+        );
       }
       if (
         !isAdvance &&
         isCommitmentPaidForPeriod(commitment, resolvedDate.periodMonth)
       ) {
         return toolError(
-          `"${commitment.name}" is already marked paid through ${commitment.lastPaidPeriod}. Pass advance: true or cycles > 1 to advance pay.`,
+          canRead
+            ? `"${commitment.name}" is already marked paid through ${commitment.lastPaidPeriod}. Pass advance: true or cycles > 1 to advance pay.`
+            : 'The selected obligation is already marked paid for this period. Pass advance: true or cycles > 1 to advance pay.',
         );
       }
 
@@ -147,7 +153,11 @@ export async function handleObligationTool(
         requestedCycles,
       );
       if (effectiveCycles <= 0) {
-        return toolError(`"${commitment.name}" has no remaining installments to pay.`);
+        return toolError(
+          canRead
+            ? `"${commitment.name}" has no remaining installments to pay.`
+            : 'The selected obligation has no remaining installments to pay.',
+        );
       }
 
       const grossMinor = commitment.amountMinor * effectiveCycles;
@@ -267,6 +277,15 @@ export async function handleObligationTool(
               } through ${updated?.lastPaidPeriod ?? resolvedDate.periodMonth} (${amountLabel}).`
             : `Marked ${commitment.name} as paid for ${resolvedDate.periodMonth} (${amountLabel}).`;
 
+      if (!canRead) {
+        return toolSuccess({
+          revision: pushed.revision,
+          paid: true,
+          obligationId: commitment.id,
+          summary: `Recorded payment for obligation ${commitment.id}.`,
+        });
+      }
+
       return toolSuccess({
         revision: pushed.revision,
         obligation: updated ? summarizeCommitment(updated, getNow()) : null,
@@ -361,7 +380,11 @@ export async function handleObligationTool(
       const commitment = match.item;
 
       if (!commitment.lastPaidPeriod && !commitment.lastPaidTransactionId) {
-        return toolError(`"${commitment.name}" does not have a recent payment to undo.`);
+        return toolError(
+          canRead
+            ? `"${commitment.name}" does not have a recent payment to undo.`
+            : 'The selected obligation does not have a recent payment to undo.',
+        );
       }
 
       if (parsed.data.confirm !== true) {
@@ -404,6 +427,15 @@ export async function handleObligationTool(
       const updated = pushed.state.recurringCommitments.find(
         (c) => c.id === commitment.id,
       );
+      if (!canRead) {
+        return toolSuccess({
+          revision: pushed.revision,
+          undone: true,
+          obligationId: commitment.id,
+          summary: `Marked obligation ${commitment.id} as unpaid.`,
+        });
+      }
+
       return toolSuccess({
         revision: pushed.revision,
         obligation: updated ? summarizeCommitment(updated, getNow()) : null,
@@ -511,7 +543,11 @@ export async function handleObligationTool(
       const commitment = match.item;
 
       if (isCommitmentPaidOff(commitment)) {
-        return toolError(`"${commitment.name}" is already paid off.`);
+        return toolError(
+          canRead
+            ? `"${commitment.name}" is already paid off.`
+            : 'The selected obligation is already paid off.',
+        );
       }
 
       let accountId: string | undefined;
@@ -565,6 +601,15 @@ export async function handleObligationTool(
       const totalCreditMinor =
         updated?.advanceCreditMinor ??
         (commitment.advanceCreditMinor ?? 0) + amountMinor;
+
+      if (!canRead) {
+        return toolSuccess({
+          revision: pushed.revision,
+          recorded: true,
+          obligationId: commitment.id,
+          summary: `Recorded cash advance for obligation ${commitment.id}.`,
+        });
+      }
 
       return toolSuccess({
         revision: pushed.revision,

@@ -13,6 +13,8 @@ import {
   incomeSourceSchema,
   isCommitmentPaidForPeriod,
   isCommitmentPaidOff,
+  isTransactionLinkedForDelete,
+  isTransactionLinkedForEdit,
   normalizeBackupEnvelope,
   positiveAmountMinorSchema,
   recurringCommitmentSchema,
@@ -385,6 +387,11 @@ export async function deleteTransaction(transactionId: string): Promise<void> {
   if (!tx) {
     return;
   }
+  if (isTransactionLinkedForDelete(state, tx)) {
+    throw new Error(
+      'This transaction is linked to an obligation or credit card installment payment. Unpay that item instead to revert it cleanly.',
+    );
+  }
 
   enqueueSyncMutation({
     opId: createSyncOpId(),
@@ -403,6 +410,11 @@ export async function updateTransaction(
   const existingTx = state.transactions.find((t) => t.id === validatedInput.id);
   if (!existingTx) {
     throw new Error('Transaction not found.');
+  }
+  if (isTransactionLinkedForEdit(state, existingTx)) {
+    throw new Error(
+      'This transaction is linked to an obligation or credit card payment and cannot be edited directly.',
+    );
   }
 
   const updatedTx = transactionSchema.parse({

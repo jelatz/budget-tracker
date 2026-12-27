@@ -25,6 +25,9 @@ export function parseMonthlyBudgetInput(raw: string): ParseMonthlyBudgetResult {
   }
 
   if (minor === null) {
+    if (/^-?\d+(?:\.\d{1,2})?$/.test(cleaned)) {
+      return { ok: false, error: 'Budget amount is outside the supported range.' };
+    }
     return { ok: false, error: 'Enter a valid number (up to 2 decimal places).' };
   }
 

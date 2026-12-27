@@ -173,12 +173,89 @@ export function addTransactionToState(
   };
 }
 
+/**
+ * Returns true when a transaction is linked to an obligation or credit card payment
+ * and therefore cannot be edited directly without desynchronizing linked state.
+ */
+export function isTransactionLinkedForEdit(
+  state: SyncDataState,
+  tx: Transaction,
+): boolean {
+  if (tx.commitmentId) {
+    return true;
+  }
+  if (
+    state.recurringCommitments.some(
+      (rc) =>
+        rc.lastPaidTransactionId === tx.id ||
+        rc.lastAdvanceTransactionId === tx.id,
+    )
+  ) {
+    return true;
+  }
+  if (
+    state.accounts.some(
+      (acc) =>
+        acc.lastPaymentTransactionId === tx.id ||
+        Boolean(
+          acc.lastPaymentInstallmentTxPrefix &&
+            tx.id.startsWith(acc.lastPaymentInstallmentTxPrefix),
+        ),
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when deleting a transaction directly would corrupt linked obligation
+ * or multi-installment credit card payment records. Plain non-installment card
+ * payments and single-transaction advance credits remain deletable (reverted cleanly).
+ */
+export function isTransactionLinkedForDelete(
+  state: SyncDataState,
+  tx: Transaction,
+): boolean {
+  if (
+    state.accounts.some(
+      (acc) =>
+        (acc.lastPaymentTransactionId === tx.id &&
+          Boolean(acc.lastPaymentInstallmentTxPrefix)) ||
+        Boolean(
+          acc.lastPaymentInstallmentTxPrefix &&
+            tx.id.startsWith(acc.lastPaymentInstallmentTxPrefix),
+        ),
+    )
+  ) {
+    return true;
+  }
+  if (
+    state.recurringCommitments.some((rc) => rc.lastPaidTransactionId === tx.id)
+  ) {
+    return true;
+  }
+  if (
+    tx.commitmentId &&
+    !state.recurringCommitments.some(
+      (rc) => rc.lastAdvanceTransactionId === tx.id,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function deleteTransactionFromState(
   state: SyncDataState,
   transactionId: string,
+  options?: { allowLinked?: boolean },
 ): SyncDataState {
   const tx = state.transactions.find((t) => t.id === transactionId);
   if (!tx) {
+    return state;
+  }
+  if (!options?.allowLinked && isTransactionLinkedForDelete(state, tx)) {
     return state;
   }
 
@@ -240,7 +317,9 @@ export function revertCommitmentOnUnpay(
   }
 
   const stateAfterDelete = commitment.lastPaidTransactionId
-    ? deleteTransactionFromState(state, commitment.lastPaidTransactionId)
+    ? deleteTransactionFromState(state, commitment.lastPaidTransactionId, {
+        allowLinked: true,
+      })
     : state;
 
   const account = state.accounts.find((a) => a.id === commitment.accountId);

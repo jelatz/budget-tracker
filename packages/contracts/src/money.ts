@@ -141,6 +141,9 @@ export function parseDecimalToMinorUnits(input: string): number | null {
   }
 
   const total = whole * 100 + fraction;
+  if (!Number.isSafeInteger(total)) {
+    return null;
+  }
   return isNegative && total !== 0 ? -total : total;
 }
 

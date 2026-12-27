@@ -45,9 +45,11 @@ import {
   type RequestLogVariables,
 } from './core/logger';
 import {
+  consumeRateLimit,
   createMemoryRateLimitStore,
   createPgRateLimitStore,
   createRateLimitMiddleware,
+  hashRateLimitIdentifier,
   type RateLimitStore,
 } from './core/rate-limit';
 
@@ -105,6 +107,8 @@ export function createApp(deps?: AppDependencies) {
         createPgAuthRepository(getDb()).revokeSession(sessionId, userId),
       updatePasswordAndRevokeOtherSessions: (params) =>
         createPgAuthRepository(getDb()).updatePasswordAndRevokeOtherSessions(params),
+      updatePasswordHash: (userId, passwordHash) =>
+        createPgAuthRepository(getDb()).updatePasswordHash(userId, passwordHash),
     };
 
   const syncRepo: SyncRepository =
@@ -151,11 +155,12 @@ export function createApp(deps?: AppDependencies) {
           userId,
           txData,
         ),
-      updateTransaction: (userId, transactionId, nextData) =>
+      updateTransaction: (userId, transactionId, nextData, options) =>
         createPgTransactionsRepository(getDb()).updateTransaction(
           userId,
           transactionId,
           nextData,
+          options,
         ),
       deleteTransactionById: (userId, transactionId) =>
         createPgTransactionsRepository(getDb()).deleteTransactionById(
@@ -199,7 +204,7 @@ export function createApp(deps?: AppDependencies) {
   });
 
   const rateLimitDisabled = Boolean(deps?.disableRateLimit);
-  const createScopedRateLimitStore = (): RateLimitStore =>
+  const sharedRateLimitStore: RateLimitStore =
     deps?.rateLimitStore ??
     (deps?.authRepo === undefined
       ? createPgRateLimitStore(
@@ -210,6 +215,18 @@ export function createApp(deps?: AppDependencies) {
           createMemoryRateLimitStore(),
         )
       : createMemoryRateLimitStore());
+
+  const enforceEmailRateLimit = async (email: string): Promise<void> => {
+    if (rateLimitDisabled) {
+      return;
+    }
+    await consumeRateLimit({
+      store: sharedRateLimitStore,
+      key: `auth-email:${hashRateLimitIdentifier(email)}`,
+      windowMs: 15 * 60_000,
+      maxRequests: 10,
+    });
+  };
 
   const isMcpCorsPath = (path: string): boolean =>
     path.startsWith('/.well-known/') ||
@@ -295,7 +312,7 @@ export function createApp(deps?: AppDependencies) {
         keyPrefix: 'health-db',
         windowMs: 60_000,
         maxRequests: 30,
-        store: createScopedRateLimitStore(),
+        store: sharedRateLimitStore,
         skip: (c) => rateLimitDisabled || c.req.query('check') !== 'db',
       }),
     )
@@ -305,7 +322,7 @@ export function createApp(deps?: AppDependencies) {
         keyPrefix: 'auth',
         windowMs: 15 * 60_000,
         maxRequests: 20,
-        store: createScopedRateLimitStore(),
+        store: sharedRateLimitStore,
         skip: () => rateLimitDisabled,
       }),
     )
@@ -315,7 +332,7 @@ export function createApp(deps?: AppDependencies) {
         keyPrefix: 'mcp-oauth',
         windowMs: 15 * 60_000,
         maxRequests: 30,
-        store: createScopedRateLimitStore(),
+        store: sharedRateLimitStore,
         skip: () => rateLimitDisabled,
       }),
     )
@@ -325,7 +342,7 @@ export function createApp(deps?: AppDependencies) {
         keyPrefix: 'mcp-api',
         windowMs: 60_000,
         maxRequests: 240,
-        store: createScopedRateLimitStore(),
+        store: sharedRateLimitStore,
         skip: () => rateLimitDisabled,
       }),
     )
@@ -335,8 +352,8 @@ export function createApp(deps?: AppDependencies) {
         keyPrefix: 'api',
         windowMs: 60_000,
         maxRequests: 240,
-        store: createScopedRateLimitStore(),
-        skip: () => rateLimitDisabled,
+        store: sharedRateLimitStore,
+        skip: (c) => rateLimitDisabled || c.req.path.startsWith('/v1/auth/'),
       }),
     )
     .use('/v1/sync', largeJsonBodyLimit)
@@ -381,6 +398,7 @@ export function createApp(deps?: AppDependencies) {
         allowDemoEndpoint:
           deps?.allowDemoEndpoint ??
           (() => process.env.ALLOW_UNAUTHENTICATED_DEMO === 'true'),
+        enforceEmailRateLimit,
       }),
     )
     .route('/', createSyncRoutes(syncRepo, requireAuth))
@@ -390,6 +408,7 @@ export function createApp(deps?: AppDependencies) {
       '/',
       createMcpOAuthRoutes({
         authRepo,
+        enforceEmailRateLimit,
         ...(deps?.mcpOAuthSecret
           ? { getSigningSecret: () => deps.mcpOAuthSecret! }
           : {}),

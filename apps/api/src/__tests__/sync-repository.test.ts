@@ -14,6 +14,7 @@ import {
   userSettings as userSettingsTable,
 } from '../core/db/schema';
 import { createPgSyncRepository } from '../capabilities/sync/repository';
+import { createPgTransactionsRepository } from '../capabilities/transactions/repository';
 
 const cipher = createMoneyCipher({
   primaryKey: Buffer.from('0123456789abcdef'.repeat(4), 'hex'),
@@ -373,5 +374,112 @@ describe('createPgSyncRepository incremental writes', () => {
     expect(inserts.some((entry) => entry.table === accountsTable)).toBe(false);
     expect(inserts.some((entry) => entry.table === transactionsTable)).toBe(false);
     expect(inserts.some((entry) => entry.table === userSettingsTable)).toBe(false);
+  });
+
+  it('blocks direct deleteTransactionById on child installment tx and historical commitmentId tx', async () => {
+    const now = new Date('2026-11-27T12:00:00.000Z');
+    const makeMockDb = (selectQueue: unknown[][]) => {
+      let idx = 0;
+      const tx = {
+        execute: async () => ({ rows: [] }),
+        select: () => ({
+          from: () => ({
+            where: () => {
+              const rows = selectQueue[idx++] ?? [];
+              const q = Promise.resolve(rows) as Promise<unknown[]> & {
+                for: () => Promise<unknown[]>;
+                limit: () => Promise<unknown[]>;
+              };
+              q.for = async () => rows;
+              q.limit = async () => rows;
+              return q;
+            },
+          }),
+        }),
+      };
+      return {
+        transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+      } as unknown as AppDatabase;
+    };
+
+    const childTxDb = makeMockDb([
+      [{ stateRevision: 5 }],
+      [
+        {
+          userId: 'user-1',
+          id: 'tx-cc-inst-1',
+          type: 'EXPENSE',
+          amountMinor: cipher.encrypt(5000, {
+            userId: 'user-1',
+            table: 'transactions',
+            rowId: 'tx-cc-inst-1',
+            column: 'amount_minor',
+          }),
+          currency: DEFAULT_CURRENCY,
+          accountId: 'acc-cc',
+          toAccountId: null,
+          categoryId: 'cat-loans',
+          incomeSourceId: null,
+          commitmentId: null,
+          merchant: null,
+          note: null,
+          occurredAt: now,
+          createdAt: now,
+          sortOrder: 0,
+        },
+      ],
+      [
+        {
+          userId: 'user-1',
+          id: 'acc-cc',
+          lastPaymentTransactionId: 'tx-cc-parent',
+          lastPaymentInstallmentTxPrefix: 'tx-cc-inst-',
+        },
+      ],
+    ]);
+
+    await expect(
+      createPgTransactionsRepository(childTxDb, cipher).deleteTransactionById(
+        'user-1',
+        'tx-cc-inst-1',
+      ),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const historicalCommitmentDb = makeMockDb([
+      [{ stateRevision: 5 }],
+      [
+        {
+          userId: 'user-1',
+          id: 'tx-old-loan',
+          type: 'EXPENSE',
+          amountMinor: cipher.encrypt(10000, {
+            userId: 'user-1',
+            table: 'transactions',
+            rowId: 'tx-old-loan',
+            column: 'amount_minor',
+          }),
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          toAccountId: null,
+          categoryId: 'cat-loans',
+          incomeSourceId: null,
+          commitmentId: 'rc-loan-1',
+          merchant: null,
+          note: null,
+          occurredAt: now,
+          createdAt: now,
+          sortOrder: 0,
+        },
+      ],
+      [{ userId: 'user-1', id: 'account-bank', lastPaymentTransactionId: null, lastPaymentInstallmentTxPrefix: null }],
+      [],
+    ]);
+
+    await expect(
+      createPgTransactionsRepository(historicalCommitmentDb, cipher).deleteTransactionById(
+        'user-1',
+        'tx-old-loan',
+      ),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
   });
 });

@@ -26,9 +26,7 @@ export function restoreVercelRequestUrl(rawUrl: string | undefined): string {
   }
 
   parsed.searchParams.delete('__path');
-  const normalizedPath = forwardedPath.startsWith('/')
-    ? forwardedPath
-    : `/${forwardedPath}`;
+  const normalizedPath = `/${forwardedPath.replace(/^[/\\]+/, '')}`;
   const remainingQuery = parsed.searchParams.toString();
   return remainingQuery.length > 0
     ? `${normalizedPath}?${remainingQuery}`

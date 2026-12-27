@@ -792,4 +792,110 @@ describe('Sync State Reducer', () => {
       ]),
     ).toThrowError(MoneyRangeError);
   });
+
+  it('blocks direct transaction.update and transaction.delete on linked obligation and installment card payments', () => {
+    const base = createInitialSyncDataState(new Date('2026-11-10T12:00:00.000Z'));
+    const seeded = applySyncMutations(base, [
+      {
+        opId: 'op-inst-upsert',
+        clientTimestamp: '2026-11-10T12:00:00.000Z',
+        type: 'commitment.upsert',
+        commitment: {
+          id: 'rc-loan-guard',
+          name: 'Bike Loan',
+          kind: 'LOAN',
+          amountMinor: 15_000,
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          categoryId: 'cat-loans',
+          frequency: 'MONTHLY',
+          dueDay: 15,
+          nextDueDate: '2026-11-15',
+          isAutoPaid: false,
+          isActive: true,
+          totalInstallments: 6,
+          paidInstallments: 0,
+          advanceCreditMinor: 0,
+        },
+      },
+      {
+        opId: 'op-inst-pay',
+        clientTimestamp: '2026-11-10T12:01:00.000Z',
+        type: 'commitment.pay',
+        commitmentId: 'rc-loan-guard',
+        transactionId: 'tx-loan-guard-1',
+        paidAtIso: '2026-11-10T12:01:00.000Z',
+      },
+      {
+        opId: 'op-cc-pay-setup',
+        clientTimestamp: '2026-11-10T12:02:00.000Z',
+        type: 'account.upsert',
+        account: {
+          id: 'account-card-guard',
+          name: 'Guard Card',
+          accountType: 'CREDIT_CARD',
+          icon: '💳',
+          color: '#2C5F6E',
+          currency: DEFAULT_CURRENCY,
+          balanceMinor: 0,
+          lastPaymentTransactionId: 'tx-cc-pay-guard',
+          lastPaymentInstallmentTxPrefix: 'tx-cc-inst-guard-',
+        },
+      },
+      {
+        opId: 'op-cc-pay-tx',
+        clientTimestamp: '2026-11-10T12:03:00.000Z',
+        type: 'transaction.create',
+        transaction: {
+          id: 'tx-cc-pay-guard',
+          type: 'TRANSFER',
+          amountMinor: 5_000,
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          toAccountId: 'account-card-guard',
+          occurredAt: '2026-11-10T12:03:00.000Z',
+          createdAt: '2026-11-10T12:03:00.000Z',
+        },
+      },
+    ]);
+
+    const afterBlocked = applySyncMutations(seeded, [
+      {
+        opId: 'op-block-loan-edit',
+        clientTimestamp: '2026-11-10T12:05:00.000Z',
+        type: 'transaction.update',
+        input: {
+          id: 'tx-loan-guard-1',
+          type: 'EXPENSE',
+          amountMinor: 1,
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          categoryId: 'cat-loans',
+          occurredAt: '2026-11-10T12:01:00.000Z',
+        },
+      },
+      {
+        opId: 'op-block-loan-del',
+        clientTimestamp: '2026-11-10T12:06:00.000Z',
+        type: 'transaction.delete',
+        id: 'tx-loan-guard-1',
+      },
+      {
+        opId: 'op-block-cc-del',
+        clientTimestamp: '2026-11-10T12:07:00.000Z',
+        type: 'transaction.delete',
+        id: 'tx-cc-pay-guard',
+      },
+    ]);
+
+    expect(afterBlocked.transactions.find((t) => t.id === 'tx-loan-guard-1')?.amountMinor).toBe(
+      15_000,
+    );
+    expect(afterBlocked.transactions.find((t) => t.id === 'tx-cc-pay-guard')?.amountMinor).toBe(
+      5_000,
+    );
+    expect(
+      afterBlocked.accounts.find((a) => a.id === 'account-card-guard')?.lastPaymentTransactionId,
+    ).toBe('tx-cc-pay-guard');
+  });
 });

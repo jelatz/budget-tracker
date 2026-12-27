@@ -16,15 +16,23 @@ const STATUS_MAP: Record<AppErrorCode, ContentfulStatusCode> = {
   INTERNAL_ERROR: 500,
 };
 
+export interface AppErrorOptions {
+  retryAfterSeconds?: number;
+}
+
 export class AppError extends Error {
   readonly code: AppErrorCode;
   readonly status: ContentfulStatusCode;
+  readonly retryAfterSeconds?: number;
 
-  constructor(code: AppErrorCode, message: string) {
+  constructor(code: AppErrorCode, message: string, options?: AppErrorOptions) {
     super(message);
     this.name = 'AppError';
     this.code = code;
     this.status = STATUS_MAP[code];
+    if (options?.retryAfterSeconds !== undefined) {
+      this.retryAfterSeconds = options.retryAfterSeconds;
+    }
   }
 }
 
@@ -33,6 +41,9 @@ export function handleApiError(error: unknown, c: Context): Response {
   const requestId = typeof rawRequestId === 'string' ? rawRequestId : undefined;
 
   if (error instanceof AppError) {
+    if (error.retryAfterSeconds !== undefined) {
+      c.header('Retry-After', String(error.retryAfterSeconds));
+    }
     return c.json(
       {
         error: {

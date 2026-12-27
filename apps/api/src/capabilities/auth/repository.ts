@@ -43,6 +43,7 @@ export interface AuthRepository {
     passwordHash: string;
     keepSessionId: string;
   }): Promise<boolean>;
+  updatePasswordHash(userId: string, passwordHash: string): Promise<void>;
 }
 
 function isEmailUniqueViolation(error: unknown): boolean {
@@ -339,6 +340,13 @@ export function createPgAuthRepository(db: AppDatabase): AuthRepository {
 
         return true;
       });
+    },
+
+    async updatePasswordHash(userId, passwordHash) {
+      await db
+        .update(users)
+        .set({ passwordHash, updatedAt: new Date() })
+        .where(eq(users.id, userId));
     },
   };
 }

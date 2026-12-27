@@ -203,30 +203,46 @@ export async function encryptExistingFiguresInDb(
   cipher: MoneyCipher,
   options: EncryptFiguresOptions = {},
 ): Promise<TableEncryptionSummary[]> {
-  return db.transaction(async (tx) => {
-    const summaries: TableEncryptionSummary[] = [];
+  const userRows = (await db
+    .select({ id: users.id })
+    .from(users)) as Array<{ id: string }>;
 
-    const userRows = (await tx
-      .select({ id: users.id })
-      .from(users)) as Array<{ id: string }>;
+  const tenantIds = userRows.length > 0 ? userRows.map((u) => u.id) : [null];
 
-    const tenantIds = userRows.length > 0 ? userRows.map((u) => u.id) : [null];
+  const summaryByTable = new Map<string, TableEncryptionSummary>();
+  for (const spec of TABLE_SPECS) {
+    summaryByTable.set(spec.tableName, {
+      table: spec.tableName,
+      rowsScanned: 0,
+      rowsUpdated: 0,
+      fieldsEncrypted: 0,
+      fieldsAlreadyEncrypted: 0,
+      fieldsRekeyed: 0,
+    });
+  }
 
-    for (const spec of TABLE_SPECS) {
-      const summary: TableEncryptionSummary = {
-        table: spec.tableName,
-        rowsScanned: 0,
-        rowsUpdated: 0,
-        fieldsEncrypted: 0,
-        fieldsAlreadyEncrypted: 0,
-        fieldsRekeyed: 0,
-      };
-
-      for (const tenantId of tenantIds) {
-        if (tenantId !== null) {
-          await setTenantContext(tx, tenantId);
+  // Commit one transaction per tenant so locks are never held across all users at once.
+  for (const tenantId of tenantIds) {
+    await db.transaction(async (tx) => {
+      if (tenantId !== null) {
+        await setTenantContext(tx, tenantId);
+        if (!options.dryRun) {
+          const lockQuery = tx
+            .select({ id: users.id })
+            .from(users)
+            .where(eq(users.id, tenantId)) as unknown as {
+            for?: (mode: 'update') => Promise<unknown>;
+          } & Promise<unknown>;
+          if (typeof lockQuery.for === 'function') {
+            await lockQuery.for('update');
+          } else {
+            await lockQuery;
+          }
         }
+      }
 
+      for (const spec of TABLE_SPECS) {
+        const summary = summaryByTable.get(spec.tableName)!;
         const tableWithUserId = spec.table as unknown as {
           userId: typeof users.id;
         };
@@ -271,12 +287,10 @@ export async function encryptExistingFiguresInDb(
           }
         }
       }
+    });
+  }
 
-      summaries.push(summary);
-    }
-
-    return summaries;
-  });
+  return TABLE_SPECS.map((spec) => summaryByTable.get(spec.tableName)!);
 }
 
 async function runCli(): Promise<void> {

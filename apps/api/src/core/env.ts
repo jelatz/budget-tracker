@@ -45,6 +45,8 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   DATABASE_URL_UNPOOLED: z.string().min(1).optional(),
   DB_POOL_MAX: z.coerce.number().int().min(1).max(20).default(5),
+  TRUSTED_PROXY_COUNT: z.coerce.number().int().min(0).max(5).default(0),
+  ENFORCE_RLS_RUNTIME_ROLE: booleanStringSchema,
   DATA_ENCRYPTION_KEY: encryptionKeySchema('DATA_ENCRYPTION_KEY'),
   DATA_ENCRYPTION_KEY_PREVIOUS: encryptionKeySchema(
     'DATA_ENCRYPTION_KEY_PREVIOUS',
@@ -98,6 +100,8 @@ export function getEnv(): ApiEnv {
     DATABASE_URL: process.env.DATABASE_URL,
     DATABASE_URL_UNPOOLED: process.env.DATABASE_URL_UNPOOLED,
     DB_POOL_MAX: process.env.DB_POOL_MAX ?? defaultPoolMax,
+    TRUSTED_PROXY_COUNT: process.env.TRUSTED_PROXY_COUNT ?? '0',
+    ENFORCE_RLS_RUNTIME_ROLE: process.env.ENFORCE_RLS_RUNTIME_ROLE ?? 'false',
     DATA_ENCRYPTION_KEY: process.env.DATA_ENCRYPTION_KEY,
     DATA_ENCRYPTION_KEY_PREVIOUS: previousKeyRaw || undefined,
     MIN_SUPPORTED_VERSION: process.env.MIN_SUPPORTED_VERSION ?? '1.0.0',

@@ -153,7 +153,9 @@ export async function handleCreditCardTool(
 
       if (explicitAmountMinor === undefined && summaryBefore.totalCardDebtMinor <= 0) {
         return toolError(
-          `"${cardAccount.name}" has no remaining balance or installments to pay.`,
+          canRead
+            ? `"${cardAccount.name}" has no remaining balance or installments to pay.`
+            : 'The selected credit card has no remaining balance or installments to pay.',
         );
       }
 
@@ -209,6 +211,15 @@ export async function handleCreditCardTool(
       const transferTx =
         pushed.state.transactions.find((t) => t.id === transferTransactionId) ?? null;
       const paidMinor = transferTx?.amountMinor ?? amountOverrideMinor ?? 0;
+
+      if (!canRead) {
+        return toolSuccess({
+          revision: pushed.revision,
+          paid: true,
+          cardId: updatedCard.id,
+          summary: `Recorded payment for credit card ${updatedCard.id}.`,
+        });
+      }
 
       return toolSuccess({
         revision: pushed.revision,
@@ -336,7 +347,9 @@ export async function handleCreditCardTool(
         !cardAccount.paidThroughPeriod
       ) {
         return toolError(
-          `"${cardAccount.name}" does not have a recent bill payment to undo.`,
+          canRead
+            ? `"${cardAccount.name}" does not have a recent bill payment to undo.`
+            : 'The selected credit card does not have a recent bill payment to undo.',
         );
       }
 
@@ -385,6 +398,15 @@ export async function handleCreditCardTool(
         transactions: pushed.state.transactions,
         currentDate: getNow(),
       });
+
+      if (!canRead) {
+        return toolSuccess({
+          revision: pushed.revision,
+          undone: true,
+          cardId: updatedCard.id,
+          summary: `Undid the most recent payment for credit card ${updatedCard.id}.`,
+        });
+      }
 
       return toolSuccess({
         revision: pushed.revision,

@@ -7,6 +7,7 @@ import {
   incomeSources,
   recurringCommitments,
   transactions,
+  users,
   userSettings,
 } from '../core/db/schema';
 import {
@@ -220,8 +221,14 @@ describe('AES-256-GCM monetary field encryption', () => {
 
     const mockTx = {
       select: () => ({
-        from: async (table: unknown) =>
-          (store.get(table) ?? []).map((row) => ({ ...row })),
+        from: (table: unknown) => {
+          const rows = (store.get(table) ?? []).map((row) => ({ ...row }));
+          const queryObj = Promise.resolve(rows) as Promise<typeof rows> & {
+            where: () => Promise<typeof rows>;
+          };
+          queryObj.where = async () => rows;
+          return queryObj;
+        },
       }),
       update: (table: unknown) => ({
         set: (patch: Record<string, unknown>) => ({
@@ -244,6 +251,7 @@ describe('AES-256-GCM monetary field encryption', () => {
     };
 
     const mockDb = {
+      select: mockTx.select,
       transaction: async <T>(fn: (tx: typeof mockTx) => Promise<T>) =>
         fn(mockTx),
     } as unknown as AppDatabase;
@@ -319,5 +327,57 @@ describe('AES-256-GCM monetary field encryption', () => {
       rekey: true,
     });
     expect(rekeyRun.reduce((sum, t) => sum + t.fieldsRekeyed, 0)).toBe(14);
+  });
+
+  it('commits one isolated transaction per tenant during backfill and locks users FOR UPDATE when writing', async () => {
+    const cipherA = createMoneyCipher({ primaryKey: KEY_A });
+    const txCalls: string[] = [];
+    const lockCalls: string[] = [];
+    const tenantRows = new Map<unknown, Array<Record<string, unknown>>>([
+      [users, [{ id: 'tenant-1' }, { id: 'tenant-2' }]],
+    ]);
+
+    const mockTx = {
+      execute: async () => ({ rows: [] }),
+      select: () => ({
+        from: () => ({
+          where: () => {
+            const rows: Array<Record<string, unknown>> = [];
+            const queryObj = Promise.resolve(rows) as Promise<typeof rows> & {
+              for: (mode: string) => Promise<typeof rows>;
+            };
+            queryObj.for = async (mode: string) => {
+              lockCalls.push(mode);
+              return rows;
+            };
+            return queryObj;
+          },
+        }),
+      }),
+      update: () => ({
+        set: () => ({
+          where: async () => {},
+        }),
+      }),
+    };
+
+    const mockDb = {
+      select: () => ({
+        from: async (table: unknown) => tenantRows.get(table) ?? [],
+      }),
+      transaction: async <T>(fn: (tx: typeof mockTx) => Promise<T>) => {
+        txCalls.push(`tx-${txCalls.length + 1}`);
+        return fn(mockTx);
+      },
+    } as unknown as AppDatabase;
+
+    await encryptExistingFiguresInDb(mockDb, cipherA, { dryRun: true });
+    expect(txCalls).toEqual(['tx-1', 'tx-2']);
+    expect(lockCalls).toEqual([]);
+
+    txCalls.length = 0;
+    await encryptExistingFiguresInDb(mockDb, cipherA, { dryRun: false });
+    expect(txCalls).toEqual(['tx-1', 'tx-2']);
+    expect(lockCalls).toEqual(['update', 'update']);
   });
 });

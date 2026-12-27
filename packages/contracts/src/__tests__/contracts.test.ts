@@ -435,4 +435,9 @@ describe('CSV Formula Neutralization (F-13)', () => {
     expect(rows[2]).toContain("'-1+1");
     expect(rows[2]).toContain("'@SUM(1,2)");
   });
+
+  it('rejects non-safe-integer overflow in parseDecimalToMinorUnits', () => {
+    expect(parseDecimalToMinorUnits('999999999999999999.99')).toBeNull();
+    expect(parseDecimalToMinorUnits('123.45')).toBe(12345);
+  });
 });

@@ -79,6 +79,7 @@ function createCapabilityTestHarness(options?: { allowLocalhostCors?: boolean })
     async updatePasswordAndRevokeOtherSessions() {
       return false;
     },
+    async updatePasswordHash() {},
   };
 
   const syncRepo: SyncRepository = {

@@ -43,13 +43,17 @@ export function logError(event: string, fields?: Record<string, unknown>): void 
   writeLog('error', event, fields);
 }
 
+const SAFE_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+
 export function createRequestLoggerMiddleware(): MiddlewareHandler<{
   Variables: RequestLogVariables;
 }> {
   return async (c, next) => {
     const incomingId = c.req.header('x-request-id')?.trim();
     const requestId =
-      incomingId && incomingId.length <= 128 ? incomingId : randomUUID();
+      incomingId && SAFE_REQUEST_ID_PATTERN.test(incomingId)
+        ? incomingId
+        : randomUUID();
     c.set('requestId', requestId);
     c.header('x-request-id', requestId);
 

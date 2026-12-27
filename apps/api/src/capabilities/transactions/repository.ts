@@ -39,6 +39,7 @@ export interface TransactionsRepository {
     userId: string,
     transactionId: string,
     nextData: Omit<Transaction, 'id' | 'createdAt'>,
+    options?: { expectedRevision?: number },
   ): Promise<{ transaction: Transaction; revision: number } | null>;
   deleteTransactionById(
     userId: string,
@@ -57,6 +58,20 @@ function assertSafeBalanceMinor(value: number): number {
     );
   }
   return value;
+}
+
+function isUniqueViolationError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const pgError = error as { code?: unknown; cause?: unknown };
+  if (pgError.code === '23505') {
+    return true;
+  }
+  if (pgError.cause && typeof pgError.cause === 'object') {
+    return (pgError.cause as { code?: unknown }).code === '23505';
+  }
+  return false;
 }
 
 async function updateUserSmartDefaultsInTx(
@@ -273,28 +288,38 @@ export function createPgTransactionsRepository(
           }
         }
 
-        await tx.insert(transactions).values({
-          userId,
-          id: txData.id,
-          type: txData.type,
-          amountMinor: cipher.encrypt(txData.amountMinor, {
+        try {
+          await tx.insert(transactions).values({
             userId,
-            table: 'transactions',
-            rowId: txData.id,
-            column: 'amount_minor',
-          }),
-          currency: txData.currency,
-          accountId: txData.accountId,
-          toAccountId: txData.toAccountId ?? null,
-          categoryId: txData.categoryId ?? null,
-          incomeSourceId: txData.incomeSourceId ?? null,
-          commitmentId: txData.commitmentId ?? null,
-          merchant: txData.merchant ?? null,
-          note: txData.note ?? null,
-          occurredAt: new Date(txData.occurredAt),
-          createdAt: new Date(txData.createdAt),
-          sortOrder: 0,
-        });
+            id: txData.id,
+            type: txData.type,
+            amountMinor: cipher.encrypt(txData.amountMinor, {
+              userId,
+              table: 'transactions',
+              rowId: txData.id,
+              column: 'amount_minor',
+            }),
+            currency: txData.currency,
+            accountId: txData.accountId,
+            toAccountId: txData.toAccountId ?? null,
+            categoryId: txData.categoryId ?? null,
+            incomeSourceId: txData.incomeSourceId ?? null,
+            commitmentId: txData.commitmentId ?? null,
+            merchant: txData.merchant ?? null,
+            note: txData.note ?? null,
+            occurredAt: new Date(txData.occurredAt),
+            createdAt: new Date(txData.createdAt),
+            sortOrder: 0,
+          });
+        } catch (error: unknown) {
+          if (isUniqueViolationError(error)) {
+            throw new AppError(
+              'CONFLICT',
+              'Transaction with this ID already exists.',
+            );
+          }
+          throw error;
+        }
 
         const deltas = computeAccountDeltas(txData, 1);
         for (const [accountId, delta] of deltas.entries()) {
@@ -345,7 +370,7 @@ export function createPgTransactionsRepository(
       });
     },
 
-    async updateTransaction(userId, transactionId, nextData) {
+    async updateTransaction(userId, transactionId, nextData, options) {
       return db.transaction(async (tx) => {
         await setTenantContext(tx, userId);
         const [userRow] = await tx
@@ -356,6 +381,16 @@ export function createPgTransactionsRepository(
 
         if (!userRow) {
           throw new AppError('UNAUTHORIZED', 'Account not found.');
+        }
+
+        if (
+          options?.expectedRevision !== undefined &&
+          Number(userRow.stateRevision) !== options.expectedRevision
+        ) {
+          throw new AppError(
+            'CONFLICT',
+            'Your data changed concurrently. Refresh and retry the update.',
+          );
         }
 
         const [existingRow] = await tx
@@ -594,32 +629,30 @@ export function createPgTransactionsRepository(
         const reverseDeltas = computeAccountDeltas(existingTx, -1);
         const affectedAccountIds = Array.from(reverseDeltas.keys());
 
-        const matchedAccounts = await tx
+        const allUserAccounts = await tx
           .select()
           .from(accounts)
-          .where(
-            and(
-              eq(accounts.userId, userId),
-              affectedAccountIds.length > 0
-                ? or(
-                    inArray(accounts.id, affectedAccountIds),
-                    eq(accounts.lastPaymentTransactionId, transactionId),
-                  )
-                : eq(accounts.lastPaymentTransactionId, transactionId),
-            ),
-          );
+          .where(eq(accounts.userId, userId));
 
-        for (const acc of matchedAccounts) {
+        for (const acc of allUserAccounts) {
           if (
-            acc.lastPaymentTransactionId === transactionId &&
-            acc.lastPaymentInstallmentTxPrefix
+            (acc.lastPaymentTransactionId === transactionId &&
+              acc.lastPaymentInstallmentTxPrefix) ||
+            (acc.lastPaymentInstallmentTxPrefix &&
+              transactionId.startsWith(acc.lastPaymentInstallmentTxPrefix))
           ) {
             throw new AppError(
               'CONFLICT',
-              'This credit card bill payment recorded installment payments. Use creditCard.unpayBill to undo it cleanly.',
+              'This transaction is linked to a credit card installment payment. Use creditCard.unpayBill to undo it cleanly.',
             );
           }
         }
+
+        const matchedAccounts = allUserAccounts.filter(
+          (acc) =>
+            affectedAccountIds.includes(acc.id) ||
+            acc.lastPaymentTransactionId === transactionId,
+        );
 
         const linkedCommitments = await tx
           .select()
@@ -634,10 +667,14 @@ export function createPgTransactionsRepository(
             ),
           );
 
+        const isActiveSingleAdvance = linkedCommitments.some(
+          (rc) => rc.lastAdvanceTransactionId === transactionId,
+        );
         if (
           linkedCommitments.some(
             (rc) => rc.lastPaidTransactionId === transactionId,
-          )
+          ) ||
+          (Boolean(existingTx.commitmentId) && !isActiveSingleAdvance)
         ) {
           throw new AppError(
             'CONFLICT',

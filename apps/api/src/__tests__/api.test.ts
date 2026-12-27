@@ -169,6 +169,13 @@ function createMemoryRepos(): {
       }
       return true;
     },
+
+    async updatePasswordHash(userId, passwordHash) {
+      const rec = usersById.get(userId);
+      if (rec) {
+        rec.passwordHash = passwordHash;
+      }
+    },
   };
 
   const syncRepo: SyncRepository = {
@@ -809,5 +816,93 @@ describe('Auth & Sync API', () => {
       headers: { Authorization: `Bearer ${secondarySession.token}` },
     });
     expect(revokedMeRes.status).toBe(401);
+  });
+
+  it('sanitizes invalid x-request-id headers, enforces per-email login throttling, and opportunistically rehashes legacy passwords', async () => {
+    const { authRepo, syncRepo } = createMemoryRepos();
+    const app = createApp({
+      authRepo,
+      syncRepo,
+      disableRateLimit: false,
+    });
+    const regRes = await app.request('/v1/auth/register', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Request-Id': 'bad id <script>alert(1)</script>',
+      },
+      body: JSON.stringify({
+        email: 'rehash@example.com',
+        name: 'Rehash User',
+        password: 'legacy-password-123',
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const returnedId = regRes.headers.get('x-request-id') ?? '';
+    expect(returnedId).not.toBe('bad id <script>alert(1)</script>');
+    expect(/^[A-Za-z0-9._-]{1,64}$/.test(returnedId)).toBe(true);
+
+    // Replace stored hash with legacy 3-part format (N=16384)
+    const { randomBytes, scryptSync } = await import('node:crypto');
+    const salt = randomBytes(16).toString('hex');
+    const derived = scryptSync('legacy-password-123', salt, 64).toString('hex');
+    const existing = await authRepo.findUserByEmail('rehash@example.com');
+    expect(existing).not.toBeNull();
+    await authRepo.updatePasswordHash(existing!.user.id, `scrypt$${salt}$${derived}`);
+
+    const loginRes = await app.request('/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'rehash@example.com',
+        password: 'legacy-password-123',
+      }),
+    });
+    expect(loginRes.status).toBe(200);
+    const rehashed = await authRepo.findUserByEmail('rehash@example.com');
+    expect(rehashed?.passwordHash.startsWith('scrypt$32768$8$1$')).toBe(true);
+
+    // Per-email bucket blocks distributed attempts after 10 total attempts on /v1/auth/login
+    for (let i = 0; i < 9; i += 1) {
+      const failRes = await app.request('/v1/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': `10.10.0.${i}`,
+        },
+        body: JSON.stringify({
+          email: 'rehash@example.com',
+          password: 'wrong-password',
+        }),
+      });
+      expect(failRes.status).toBe(401);
+    }
+    const blockedRes = await app.request('/v1/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-For': '10.10.0.99',
+      },
+      body: JSON.stringify({
+        email: 'rehash@example.com',
+        password: 'wrong-password',
+      }),
+    });
+    expect(blockedRes.status).toBe(429);
+    expect(Number(blockedRes.headers.get('retry-after'))).toBeGreaterThan(0);
+
+    // Different email is NOT blocked by rehash@example.com's per-email bucket
+    const otherRes = await app.request('/v1/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-For': '10.10.0.100',
+      },
+      body: JSON.stringify({
+        email: 'other-user@example.com',
+        password: 'wrong-password',
+      }),
+    });
+    expect(otherRes.status).toBe(401);
   });
 });

@@ -22,6 +22,8 @@ import {
   type McpScope,
 } from './oauth';
 
+export const MAX_MCP_BATCH_SIZE = 20;
+
 export interface McpRoutesDependencies {
   verifySessionTokenHash: SessionVerifier;
   transactionsRepo: TransactionsRepository;
@@ -153,6 +155,19 @@ export function createMcpRoutes(deps: McpRoutesDependencies) {
               error: {
                 code: -32600,
                 message: 'Invalid Request: batch array must not be empty.',
+              },
+            },
+            400,
+          );
+        }
+        if (rawBody.length > MAX_MCP_BATCH_SIZE) {
+          return c.json(
+            {
+              jsonrpc: '2.0',
+              id: null,
+              error: {
+                code: -32600,
+                message: `Invalid Request: batch array exceeds maximum of ${MAX_MCP_BATCH_SIZE} requests.`,
               },
             },
             400,

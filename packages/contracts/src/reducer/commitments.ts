@@ -510,6 +510,7 @@ export function applyCommitmentMutation(
         workingState = deleteTransactionFromState(
           workingState,
           cardAccount.lastPaymentTransactionId,
+          { allowLinked: true },
         );
       }
 

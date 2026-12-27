@@ -5,6 +5,7 @@ import {
   applyTransactionToAccounts,
   deleteTransactionFromState,
   isTransactionAccountCompatible,
+  isTransactionLinkedForEdit,
   updateSmartDefaultsForTransaction,
 } from './helpers';
 
@@ -64,6 +65,9 @@ export function applyTransactionMutation(
       }
 
       const existingTx = state.transactions[existingIndex];
+      if (isTransactionLinkedForEdit(state, existingTx)) {
+        return state;
+      }
       const updatedTx = transactionSchema.parse({
         ...mutation.input,
         createdAt: existingTx.createdAt,
