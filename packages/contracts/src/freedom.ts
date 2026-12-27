@@ -174,6 +174,7 @@ export function computeFinancialFreedomMetrics(
     remainingCount: number;
     amountMinor: number;
     remainingBalanceMinor: number;
+    appliedAdvanceMinor: number;
     monthlyMinor: number;
   } | null = null;
 
@@ -190,13 +191,34 @@ export function computeFinancialFreedomMetrics(
     }
 
     // LOAN or CREDIT_CARD_INSTALLMENT
-    monthlyDebtServiceMinor += monthlyMinor;
-
     const progress = computeInstallmentProgress(commitment);
     if (progress.totalCount > 0 && progress.remainingCount > 0) {
-      totalInstallmentDebtMinor += progress.remainingBalanceMinor;
+      const rawAdvanceMinor = Math.max(0, Math.trunc(commitment.advanceCreditMinor ?? 0));
+      const appliedAdvanceMinor = Math.min(rawAdvanceMinor, progress.remainingBalanceMinor);
+      const effectiveRemainingBalanceMinor =
+        progress.remainingBalanceMinor - appliedAdvanceMinor;
+
       weightedInstallmentTotalMinor += progress.totalCount * commitment.amountMinor;
-      weightedInstallmentPaidMinor += progress.paidCount * commitment.amountMinor;
+      weightedInstallmentPaidMinor +=
+        progress.paidCount * commitment.amountMinor + appliedAdvanceMinor;
+
+      if (effectiveRemainingBalanceMinor === 0) {
+        continue;
+      }
+
+      monthlyDebtServiceMinor += monthlyMinor;
+      totalInstallmentDebtMinor += effectiveRemainingBalanceMinor;
+
+      const effectiveRemainingCycles =
+        commitment.amountMinor > 0
+          ? Math.min(
+              progress.remainingCount,
+              Math.floor(
+                (effectiveRemainingBalanceMinor + commitment.amountMinor - 1) /
+                  commitment.amountMinor,
+              ),
+            )
+          : progress.remainingCount;
 
       const stepMonths = getCycleMonthStep(commitment.frequency);
       const startPeriod =
@@ -231,20 +253,23 @@ export function computeFinancialFreedomMetrics(
 
       const isBetterLoan =
         !soonestLoan ||
-        progress.remainingCount < soonestLoan.remainingCount ||
-        (progress.remainingCount === soonestLoan.remainingCount &&
+        effectiveRemainingCycles < soonestLoan.remainingCount ||
+        (effectiveRemainingCycles === soonestLoan.remainingCount &&
           monthlyMinor > soonestLoan.monthlyMinor);
 
       if (isBetterLoan) {
         soonestLoan = {
           id: commitment.id,
           name: commitment.name,
-          remainingCount: progress.remainingCount,
+          remainingCount: effectiveRemainingCycles,
           amountMinor: commitment.amountMinor,
-          remainingBalanceMinor: progress.remainingBalanceMinor,
+          remainingBalanceMinor: effectiveRemainingBalanceMinor,
+          appliedAdvanceMinor,
           monthlyMinor,
         };
       }
+    } else if (progress.totalCount === 0) {
+      monthlyDebtServiceMinor += monthlyMinor;
     }
   }
 
@@ -434,11 +459,15 @@ export function computeFinancialFreedomMetrics(
     };
   } else if (soonestLoan) {
     const termWord = soonestLoan.remainingCount === 1 ? 'term' : 'terms';
+    const remainingPart =
+      soonestLoan.appliedAdvanceMinor > 0
+        ? `${soonestLoan.remainingCount} ${termWord} (${formatMinorUnits(soonestLoan.remainingBalanceMinor, currency)} net)`
+        : `${soonestLoan.remainingCount} ${termWord} left`;
     nextBestMove = {
       id: `pay-loan-${soonestLoan.id}`,
       kind: 'PAY_LOAN',
       title: `Finish ${soonestLoan.name}`,
-      detail: `${soonestLoan.remainingCount} ${termWord} left. Unlocks ${formatMinorUnits(soonestLoan.monthlyMinor, currency)}/mo.`,
+      detail: `${remainingPart}. Unlocks ${formatMinorUnits(soonestLoan.monthlyMinor, currency)}/mo.`,
       impactMinor: soonestLoan.monthlyMinor,
       ctaLabel: 'View Debts',
       route: '/debts',

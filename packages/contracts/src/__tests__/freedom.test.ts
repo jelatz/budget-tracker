@@ -257,4 +257,72 @@ describe('computeFinancialFreedomMetrics', () => {
     expect(result.nextReliefMilestone).toBeNull();
     expect(result.nextBestMove.kind).toBe('SETUP');
   });
+
+  it('reduces installment debt, boosts Stage 2 progress, and surfaces net remaining for partial cash advances', () => {
+    const result = computeFinancialFreedomMetrics({
+      accounts: [
+        { id: 'a1', name: 'Bank', accountType: 'BANK', icon: '🏦', color: '#0284C7', currency: 'PHP', balanceMinor: 5000000 },
+        { id: 'a2', name: 'Card', accountType: 'CREDIT_CARD', icon: '💳', color: '#0369A1', currency: 'PHP', balanceMinor: 0, creditLimitMinor: 4500000 },
+      ],
+      commitments: [
+        { id: 'l1', name: 'Laptop', kind: 'LOAN', amountMinor: 250000, currency: 'PHP', accountId: 'a1', categoryId: 'cat-loans', frequency: 'MONTHLY', dueDay: 15, nextDueDate: '2027-01-15', isAutoPaid: false, isActive: true, totalInstallments: 10, paidInstallments: 8, advanceCreditMinor: 125000 },
+      ],
+      incomeSources: [],
+      currentDate: new Date('2026-12-27T12:00:00'),
+    });
+
+    expect(result.totalInstallmentDebtMinor).toBe(375000);
+    expect(result.totalDebtMinor).toBe(375000);
+    expect(result.currentStage).toBe(2);
+    expect(result.stages[1]?.progressPercent).toBe(85);
+    expect(result.nextBestMove.kind).toBe('PAY_LOAN');
+    expect(result.nextBestMove.detail).toContain('2 terms');
+    expect(result.nextBestMove.detail).toContain('₱3,750.00 net');
+  });
+
+  it('reduces effective remaining cycles and prioritizes loans with full-cycle cash advances in nextBestMove', () => {
+    const result = computeFinancialFreedomMetrics({
+      accounts: [
+        { id: 'a1', name: 'Bank', accountType: 'BANK', icon: '🏦', color: '#0284C7', currency: 'PHP', balanceMinor: 5000000 },
+      ],
+      commitments: [
+        { id: 'l1', name: 'Loan A', kind: 'LOAN', amountMinor: 250000, currency: 'PHP', accountId: 'a1', categoryId: 'cat-loans', frequency: 'MONTHLY', dueDay: 15, nextDueDate: '2027-01-15', isAutoPaid: false, isActive: true, totalInstallments: 10, paidInstallments: 8, advanceCreditMinor: 250000 },
+        { id: 'l2', name: 'Loan B', kind: 'LOAN', amountMinor: 400000, currency: 'PHP', accountId: 'a1', categoryId: 'cat-loans', frequency: 'MONTHLY', dueDay: 20, nextDueDate: '2027-01-20', isAutoPaid: false, isActive: true, totalInstallments: 10, paidInstallments: 8, advanceCreditMinor: 0 },
+      ],
+      incomeSources: [],
+      currentDate: new Date('2026-12-27T12:00:00'),
+    });
+
+    expect(result.totalInstallmentDebtMinor).toBe(1050000);
+    expect(result.nextBestMove.title).toContain('Loan A');
+    expect(result.nextBestMove.detail).toContain('1 term');
+    expect(result.nextBestMove.detail).toContain('₱2,500.00 net');
+  });
+
+  it('clamps over-remaining cash advances safely at 0 and advances Stage 2 to Stage 3', () => {
+    const result = computeFinancialFreedomMetrics({
+      accounts: [
+        { id: 'a1', name: 'Bank', accountType: 'BANK', icon: '🏦', color: '#0284C7', currency: 'PHP', balanceMinor: 3000000 },
+      ],
+      commitments: [
+        { id: 'b1', name: 'Rent', kind: 'BILL', amountMinor: 1000000, currency: 'PHP', accountId: 'a1', categoryId: 'cat-home', frequency: 'MONTHLY', dueDay: 1, isAutoPaid: false, isActive: true, paidInstallments: 0, advanceCreditMinor: 0 },
+        { id: 'l1', name: 'Phone', kind: 'LOAN', amountMinor: 250000, currency: 'PHP', accountId: 'a1', categoryId: 'cat-loans', frequency: 'MONTHLY', dueDay: 15, nextDueDate: '2027-01-15', isAutoPaid: false, isActive: true, totalInstallments: 10, paidInstallments: 9, advanceCreditMinor: 300000 },
+      ],
+      incomeSources: [
+        { id: 'i1', name: 'Salary', expectedMonthlyMinor: 5000000, currency: 'PHP', accountId: 'a1', categoryId: 'cat-salary', paySchedule: 'MONTHLY', color: '#1B4332', isActive: true },
+      ],
+      currentDate: new Date('2026-12-27T12:00:00'),
+    });
+
+    expect(result.totalInstallmentDebtMinor).toBe(0);
+    expect(result.totalDebtMinor).toBe(0);
+    expect(result.monthlyDebtServiceMinor).toBe(0);
+    expect(result.debtToIncomePercent).toBe(0);
+    expect(result.debtFreePeriod).toBeNull();
+    expect(result.nextReliefMilestone).toBeNull();
+    expect(result.stages[1]?.status).toBe('COMPLETED');
+    expect(result.stages[1]?.progressPercent).toBe(100);
+    expect(result.currentStage).toBe(3);
+    expect(result.nextBestMove.kind).toBe('BUILD_BUFFER');
+  });
 });
