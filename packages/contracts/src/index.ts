@@ -7,6 +7,7 @@ export * from './calculator';
 export * from './transactions.schema';
 export * from './expenses';
 export * from './dashboard';
+export * from './freedom';
 export * from './income-plan.schema';
 export * from './recurring.schema';
 export * from './portability.schema';

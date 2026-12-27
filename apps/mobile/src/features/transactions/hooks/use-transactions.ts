@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   computeDashboardMetrics,
   computeDebtOverview,
+  computeFinancialFreedomMetrics,
   computeMonthlySalaryPlan,
   computeMonthOverMonthSummary,
   getNextPayday,
@@ -14,6 +15,7 @@ import {
   type DashboardMetrics,
   type DashboardPeriod,
   type DebtOverview,
+  type FinancialFreedomMetrics,
   type IncomeSourceInput,
   type MonthlySalaryPlan,
   type MonthOverMonthSummary,
@@ -615,6 +617,41 @@ export function useSafeToSpendMetrics(currentDate?: Date) {
     queryKey: TRANSACTION_KEYS.safeToSpend(dateIso),
     queryFn: () => getSafeToSpendMetrics(currentDate),
   });
+}
+
+// ==========================================
+// Financial Freedom Hook
+// ==========================================
+
+export function useFinancialFreedomMetrics(currentDate?: Date) {
+  const accountsQuery = useAccounts();
+  const commitmentsQuery = useRecurringCommitments();
+  const incomeSourcesQuery = useIncomeSources();
+
+  const metrics: FinancialFreedomMetrics = computeFinancialFreedomMetrics({
+    accounts: accountsQuery.data ?? [],
+    commitments: commitmentsQuery.data ?? [],
+    incomeSources: incomeSourcesQuery.data ?? [],
+    currentDate,
+  });
+
+  return {
+    metrics,
+    isLoading:
+      accountsQuery.isLoading ||
+      commitmentsQuery.isLoading ||
+      incomeSourcesQuery.isLoading,
+    isError:
+      accountsQuery.isError ||
+      commitmentsQuery.isError ||
+      incomeSourcesQuery.isError,
+    refetch: () =>
+      Promise.all([
+        accountsQuery.refetch(),
+        commitmentsQuery.refetch(),
+        incomeSourcesQuery.refetch(),
+      ]),
+  };
 }
 
 // ==========================================

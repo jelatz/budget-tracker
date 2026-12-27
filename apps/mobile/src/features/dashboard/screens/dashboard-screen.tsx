@@ -32,6 +32,7 @@ import {
   useAllCategories,
   useDashboardMetrics,
   useDebtOverview,
+  useFinancialFreedomMetrics,
   useLogPayday,
   useNextPayday,
   useSafeToSpendMetrics,
@@ -39,6 +40,7 @@ import {
 
 import { CategoryBreakdownCard } from '../components/category-breakdown-card';
 import { CategoryBudgetsModal } from '../components/category-budgets-modal';
+import { FinancialFreedomCard } from '../components/financial-freedom-card';
 import { MonthlyBudgetModal } from '../components/monthly-budget-modal';
 import { RemainingPayablesCard } from '../components/remaining-payables-card';
 import { SafeToSpendCard } from '../components/safe-to-spend-card';
@@ -57,6 +59,7 @@ export function DashboardScreen() {
     useState<RecurringCommitment | null>(null);
 
   const safeToSpendQuery = useSafeToSpendMetrics();
+  const freedomQuery = useFinancialFreedomMetrics();
   const {
     metrics,
     monthOverMonth,
@@ -165,7 +168,29 @@ export function DashboardScreen() {
               onPressDebts={() => router.push('/debts')}
             />
 
-            {/* Block 2: Next Payday & Obligations Due Before Payday */}
+            {/* Block 2: Financial Freedom Roadmap */}
+            <FinancialFreedomCard
+              metrics={freedomQuery.metrics}
+              currency={currency}
+              isLoading={freedomQuery.isLoading}
+              isError={freedomQuery.isError}
+              onRetry={() => {
+                void freedomQuery.refetch();
+              }}
+              onPressSetup={() => router.push('/accounts')}
+              onPressMove={(move) => {
+                if (move.routeParams) {
+                  router.push({
+                    pathname: move.route,
+                    params: move.routeParams,
+                  });
+                } else {
+                  router.push(move.route);
+                }
+              }}
+            />
+
+            {/* Block 3: Next Payday & Obligations Due Before Payday */}
             <RemainingPayablesCard
               nextPayday={nextPayday}
               nextPaydayDate={nextPaydayDate}
