@@ -17,6 +17,7 @@ export interface FinancialFreedomCardProps {
   currency?: string;
   isLoading: boolean;
   isError: boolean;
+  embedded?: boolean;
   onRetry?: () => void;
   onPressMove?: (move: FreedomNextMove) => void;
   onPressSetup?: () => void;
@@ -27,18 +28,22 @@ export function FinancialFreedomCard({
   currency = DEFAULT_CURRENCY,
   isLoading,
   isError,
+  embedded = false,
   onRetry,
   onPressMove,
   onPressSetup,
 }: FinancialFreedomCardProps) {
   const theme = useTheme();
+  const containerClass = embedded
+    ? 'p-5 gap-4'
+    : 'rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark p-5 gap-4';
 
   if (isLoading) {
     return (
       <View
         accessibilityRole="progressbar"
         accessibilityLabel="Loading financial freedom roadmap"
-        className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark p-5 gap-4"
+        className={containerClass}
       >
         <View className="flex-row items-center justify-between gap-3">
           <View className="h-3.5 w-36 rounded bg-ledger-subtle dark:bg-ledger-subtle-dark" />
@@ -64,7 +69,13 @@ export function FinancialFreedomCard({
 
   if (isError || !metrics) {
     return (
-      <View className="p-5 rounded-2xl bg-ledger-terracotta-soft dark:bg-ledger-terracotta-dark-soft border border-ledger-border dark:border-ledger-border-dark items-center gap-2.5">
+      <View
+        className={
+          embedded
+            ? 'p-5 items-center gap-3'
+            : 'p-5 rounded-2xl bg-ledger-terracotta-soft dark:bg-ledger-terracotta-dark-soft border border-ledger-border dark:border-ledger-border-dark items-center gap-3'
+        }
+      >
         <AppIcon name="warning" size={20} color={theme.negative} />
         <ThemedText className="text-xs font-semibold text-ledger-terracotta dark:text-ledger-terracotta-dark text-center">
           Unable to calculate your financial freedom roadmap right now.
@@ -74,9 +85,9 @@ export function FinancialFreedomCard({
             onPress={onRetry}
             accessibilityRole="button"
             accessibilityLabel="Retry financial freedom calculation"
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-ledger-terracotta dark:bg-ledger-terracotta-dark justify-center active:opacity-85"
+            className="min-h-[44px] px-4 rounded-full bg-ledger-action dark:bg-ledger-action-dark items-center justify-center active:opacity-85"
           >
-            <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-ledger-canvas-dark">
+            <ThemedText className="text-xs font-semibold text-ledger-on-action dark:text-ledger-on-action-dark">
               Retry
             </ThemedText>
           </Pressable>
@@ -87,10 +98,10 @@ export function FinancialFreedomCard({
 
   if (metrics.isEmpty) {
     return (
-      <View className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark p-5 gap-3">
+      <View className={embedded ? 'p-5 gap-3' : 'rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark p-5 gap-3'}>
         <View className="flex-row items-center gap-1.5">
           <AppIcon name="target" size={14} color={theme.primary} />
-          <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+          <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
             Financial Freedom
           </ThemedText>
         </View>
@@ -106,9 +117,9 @@ export function FinancialFreedomCard({
             onPress={onPressSetup}
             accessibilityRole="button"
             accessibilityLabel="Add Account"
-            className="min-h-[44px] self-start bg-brand-500 dark:bg-brand-400 px-4 py-2.5 rounded-xl justify-center active:opacity-90"
+            className="min-h-[44px] self-start bg-ledger-action dark:bg-ledger-action-dark px-5 rounded-full items-center justify-center active:opacity-90"
           >
-            <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-brand-900">
+            <ThemedText className="text-xs font-semibold text-ledger-on-action dark:text-ledger-on-action-dark">
               Add Account
             </ThemedText>
           </Pressable>
@@ -146,12 +157,12 @@ export function FinancialFreedomCard({
   }
 
   return (
-    <View className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark p-5 gap-4">
+    <View className={containerClass}>
       {/* Header Row */}
       <View className="flex-row flex-wrap items-center justify-between gap-2">
         <View className="flex-row items-center gap-1.5">
           <AppIcon name="target" size={14} color={theme.primary} />
-          <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+          <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
             Financial Freedom
           </ThemedText>
         </View>
@@ -194,7 +205,7 @@ export function FinancialFreedomCard({
                   className={`text-[10px] font-semibold ${
                     stage.status === 'CURRENT'
                       ? 'text-ledger-ink dark:text-ledger-ink-dark'
-                      : 'text-ledger-ink-muted dark:text-ledger-ink-dark-muted'
+                      : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
                   }`}
                 >
                   {stage.label}
@@ -241,10 +252,10 @@ export function FinancialFreedomCard({
         disabled={!onPressMove}
         accessibilityRole="button"
         accessibilityLabel={`${metrics.nextBestMove.title}. ${metrics.nextBestMove.detail}`}
-        className="min-h-[52px] flex-row items-center justify-between gap-3 px-3.5 py-3 rounded-xl bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-ledger-border-dark active:opacity-85"
+        className="min-h-[52px] flex-row items-center justify-between gap-3 px-3.5 py-3 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark active:opacity-85"
       >
         <View className="flex-row items-center gap-3 flex-1 min-w-0">
-          <View className="w-8 h-8 rounded-full bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center">
+          <View className="w-8 h-8 rounded-full bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center shrink-0">
             <AppIcon
               name={metrics.currentStage === 4 ? 'checkCircle' : 'target'}
               size={16}
@@ -272,7 +283,7 @@ export function FinancialFreedomCard({
       {/* 3-Metric Strip */}
       <View className="flex-row flex-wrap pt-3 border-t border-ledger-border dark:border-ledger-border-dark gap-y-3">
         <View className="flex-1 min-w-[96px] pr-3 border-r border-ledger-border dark:border-ledger-border-dark gap-0.5">
-          <ThemedText className="text-[11px] font-medium text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+          <ThemedText className="text-[11px] font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
             Net Liquid
           </ThemedText>
           <ThemedText
@@ -290,7 +301,7 @@ export function FinancialFreedomCard({
         </View>
 
         <View className="flex-1 min-w-[96px] px-3 border-r border-ledger-border dark:border-ledger-border-dark gap-0.5">
-          <ThemedText className="text-[11px] font-medium text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+          <ThemedText className="text-[11px] font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
             Runway
           </ThemedText>
           <ThemedText
@@ -304,7 +315,7 @@ export function FinancialFreedomCard({
         </View>
 
         <View className="flex-1 min-w-[96px] pl-3 gap-0.5">
-          <ThemedText className="text-[11px] font-medium text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+          <ThemedText className="text-[11px] font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
             Debt Load
           </ThemedText>
           <ThemedText

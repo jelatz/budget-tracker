@@ -103,10 +103,10 @@ export function IncomeSourcesPanel() {
           }}
           accessibilityRole="button"
           accessibilityLabel="Add Job or Payday"
-          className="min-h-[44px] px-4 py-2 rounded-xl bg-brand-500 dark:bg-brand-400 flex-row items-center gap-1.5"
+          className="min-h-[44px] px-4 py-2 rounded-xl bg-ledger-action dark:bg-ledger-action-dark flex-row items-center gap-1.5 active:opacity-85"
         >
-          <AppIcon name="add" size={15} color={theme.onPrimary} />
-          <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-brand-900">
+          <AppIcon name="add" size={15} color={theme.onActionPrimary} />
+          <ThemedText className="text-xs font-semibold text-ledger-on-action dark:text-ledger-on-action-dark">
             Add Job
           </ThemedText>
         </Pressable>
@@ -137,9 +137,9 @@ export function IncomeSourcesPanel() {
       ) : (
         <>
           {/* Upcoming Paydays Calendar Strip */}
-          <View className="gap-2.5">
-            <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-              Upcoming Paydays
+          <View className="gap-2">
+            <ThemedText className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary px-1">
+              Upcoming paydays
             </ThemedText>
 
             {paydays.length === 0 ? (
@@ -149,53 +149,56 @@ export function IncomeSourcesPanel() {
                 </ThemedText>
               </View>
             ) : (
-              <View className="gap-2">
-                {paydays.map((pd) => (
-                  <View
-                    key={`${pd.source.id}-${pd.date}`}
-                    className="p-3.5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark flex-row items-center justify-between gap-3"
-                  >
-                    <View className="flex-1 min-w-0 gap-0.5">
-                      <View className="flex-row items-center gap-2">
-                        <View
-                          className="w-2.5 h-2.5 rounded-full"
-                          style={{ backgroundColor: pd.source.color }}
-                        />
+              <View className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark overflow-hidden">
+                {paydays.map((pd, index) => (
+                  <View key={`${pd.source.id}-${pd.date}`}>
+                    {index > 0 ? (
+                      <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark ml-4" />
+                    ) : null}
+                    <View className="px-4 py-3.5 flex-row items-center justify-between gap-3">
+                      <View className="flex-1 min-w-0 gap-0.5">
+                        <View className="flex-row items-center gap-2">
+                          <View
+                            className="w-2.5 h-2.5 rounded-full"
+                            style={{ backgroundColor: pd.source.color }}
+                          />
+                          <ThemedText
+                            className="text-sm font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+                            numberOfLines={1}
+                          >
+                            {pd.source.name}
+                          </ThemedText>
+                        </View>
                         <ThemedText
-                          className="text-sm font-bold text-ledger-ink dark:text-ledger-ink-dark"
-                          numberOfLines={1}
+                          numeric
+                          style={TABULAR_NUMS_STYLE}
+                          className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
                         >
-                          {pd.source.name}
+                          {pd.isToday
+                            ? 'Today'
+                            : `${formatCalendarDateShort(pd.date)} · in ${pd.daysUntil} ${
+                                pd.daysUntil === 1 ? 'day' : 'days'
+                              }`}{' '}
+                          {pd.expectedAmountMinor > 0
+                            ? `· ${formatMinorUnits(
+                                pd.expectedAmountMinor,
+                                pd.source.currency,
+                              )}`
+                            : ''}
                         </ThemedText>
                       </View>
-                      <ThemedText
-                        numeric
-                        className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
-                      >
-                        {pd.isToday
-                          ? 'Today'
-                          : `${formatCalendarDateShort(pd.date)} · in ${pd.daysUntil} ${
-                              pd.daysUntil === 1 ? 'day' : 'days'
-                            }`}{' '}
-                        {pd.expectedAmountMinor > 0
-                          ? `· ${formatMinorUnits(
-                              pd.expectedAmountMinor,
-                              pd.source.currency,
-                            )}`
-                          : ''}
-                      </ThemedText>
-                    </View>
 
-                    <Pressable
-                      onPress={() => setPaydayModalSource(pd.source)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Receive pay for ${pd.source.name}`}
-                      className="min-h-[44px] px-3.5 rounded-xl bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-ledger-border-dark justify-center"
-                    >
-                      <ThemedText className="text-xs font-bold text-brand-500 dark:text-brand-400">
-                        Receive Pay
-                      </ThemedText>
-                    </Pressable>
+                      <Pressable
+                        onPress={() => setPaydayModalSource(pd.source)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Receive pay for ${pd.source.name}`}
+                        className="min-h-[44px] px-3.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark justify-center active:opacity-75"
+                      >
+                        <ThemedText className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+                          Receive Pay
+                        </ThemedText>
+                      </Pressable>
+                    </View>
                   </View>
                 ))}
               </View>
@@ -203,9 +206,9 @@ export function IncomeSourcesPanel() {
           </View>
 
           {/* Configured Jobs List */}
-          <View className="gap-2.5">
-            <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-              Configured Jobs ({plan.sources.length})
+          <View className="gap-2">
+            <ThemedText className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary px-1">
+              Configured jobs ({plan.sources.length})
             </ThemedText>
 
             {plan.sources.length === 0 ? (
@@ -262,7 +265,8 @@ export function IncomeSourcesPanel() {
                           {item.expectedMonthlyMinor > 0 ? (
                             <ThemedText
                               numeric
-                              className="text-[11px] text-ledger-ink-muted dark:text-ledger-ink-dark-muted"
+                              style={TABULAR_NUMS_STYLE}
+                              className="text-[11px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
                             >
                               of {formatMinorUnits(item.expectedMonthlyMinor, src.currency)}
                             </ThemedText>
@@ -278,9 +282,9 @@ export function IncomeSourcesPanel() {
                           }}
                           accessibilityRole="button"
                           accessibilityLabel={`Edit ${src.name}`}
-                          className="min-h-[44px] px-4 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark justify-center"
+                          className="min-h-[44px] px-4 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark justify-center active:opacity-75"
                         >
-                          <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
+                          <ThemedText className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark">
                             Edit
                           </ThemedText>
                         </Pressable>
@@ -289,9 +293,9 @@ export function IncomeSourcesPanel() {
                           onPress={() => setPaydayModalSource(src)}
                           accessibilityRole="button"
                           accessibilityLabel={`Log Payday for ${src.name}`}
-                          className="min-h-[44px] px-4 rounded-xl bg-brand-500 dark:bg-brand-400 justify-center"
+                          className="min-h-[44px] px-4 rounded-xl bg-ledger-action dark:bg-ledger-action-dark justify-center active:opacity-85"
                         >
-                          <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-brand-900">
+                          <ThemedText className="text-xs font-semibold text-ledger-on-action dark:text-ledger-on-action-dark">
                             Receive Pay
                           </ThemedText>
                         </Pressable>

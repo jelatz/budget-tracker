@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -71,8 +71,10 @@ export function CreditCardDebtCard({
 }: CreditCardDebtCardProps) {
   const theme = useTheme();
   const { width: windowWidth } = useWindowDimensions();
+  const isDesktop = windowWidth >= 768;
   const payBillMutation = usePayCreditCardBill();
 
+  const [detailOpen, setDetailOpen] = useState(false);
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [paymentAccountId, setPaymentAccountId] = useState(
     liquidAccounts[0]?.id ?? '',
@@ -87,7 +89,36 @@ export function CreditCardDebtCard({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmUndoId, setConfirmUndoId] = useState<string | null>(null);
   const [confirmUndoCard, setConfirmUndoCard] = useState(false);
+  const handoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const currentPeriod = formatCalendarDateString(new Date()).slice(0, 7);
+
+  useEffect(() => {
+    if (!detailOpen) {
+      setConfirmDeleteId(null);
+      setConfirmUndoId(null);
+      setConfirmUndoCard(false);
+    }
+  }, [detailOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (handoffTimerRef.current) {
+        clearTimeout(handoffTimerRef.current);
+      }
+    };
+  }, []);
+
+  const runAfterDetailClose = (action: () => void) => {
+    setDetailOpen(false);
+    if (handoffTimerRef.current) {
+      clearTimeout(handoffTimerRef.current);
+    }
+    const delay = Platform.OS === 'ios' ? 160 : 0;
+    handoffTimerRef.current = setTimeout(() => {
+      handoffTimerRef.current = null;
+      action();
+    }, delay);
+  };
 
   const { account } = summary;
   const currency = account.currency;
@@ -256,6 +287,9 @@ export function CreditCardDebtCard({
   };
 
   const modalWidth = Math.min(Math.max(windowWidth - 32, 280), 520);
+  const sheetWidth = isDesktop
+    ? Math.min(Math.max(windowWidth - 32, 320), 520)
+    : undefined;
 
   const parsedModalDateIso = parseDateInputToIso(dateInput);
   const modalRefDate = parsedModalDateIso ? new Date(parsedModalDateIso) : new Date();
@@ -298,6 +332,37 @@ export function CreditCardDebtCard({
         ? `Paid thru ${formatPeriodMonthShort(summary.paidThroughPeriod)}`
         : 'Due date not set';
 
+  const utilizationPct = Math.max(0, Math.min(100, summary.utilizationPercent ?? 0));
+  const limitText =
+    summary.creditLimitMinor !== null
+      ? formatMinorUnits(summary.creditLimitMinor, currency)
+      : null;
+
+  let rowMeta = 'Due date not set';
+  let rowMetaTone = 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary';
+  if (summary.isPaidAhead && summary.paidThroughPeriod) {
+    rowMeta = `Paid thru ${formatPeriodMonthShort(summary.paidThroughPeriod)}`;
+    rowMetaTone = 'text-ledger-pine dark:text-ledger-pine-dark';
+  } else if (summary.isPaidForCurrentMonth && summary.dueDate) {
+    rowMeta = `Paid · Next ${formatCalendarDateShort(summary.dueDate)}`;
+    rowMetaTone = 'text-ledger-pine dark:text-ledger-pine-dark';
+  } else if (summary.dueDate) {
+    rowMeta = `Due ${formatCalendarDateShort(summary.dueDate)}`;
+  }
+  if (limitText !== null) {
+    rowMeta =
+      rowMeta === 'Due date not set'
+        ? `${utilizationPct}% of ${limitText}`
+        : `${rowMeta} · ${utilizationPct}% of ${limitText}`;
+  }
+
+  const payPillLabel =
+    summary.totalCardDebtMinor <= 0
+      ? 'Paid'
+      : isAdvanceCardMode
+        ? 'Advance'
+        : 'Pay';
+
   const payButtonLabel =
     summary.totalCardDebtMinor <= 0
       ? `Settled (${formatMinorUnits(0, currency)})`
@@ -308,456 +373,620 @@ export function CreditCardDebtCard({
           : 'Pay Full Bill';
 
   const utilizationBarTone =
-    (summary.utilizationPercent ?? 0) >= 80
+    utilizationPct >= 80
       ? 'bg-ledger-terracotta dark:bg-ledger-terracotta-dark'
-      : (summary.utilizationPercent ?? 0) >= 50
+      : utilizationPct >= 50
         ? 'bg-ledger-ochre dark:bg-ledger-ochre-dark'
         : 'bg-brand-500 dark:bg-brand-400';
 
+  const isPayDisabled =
+    summary.totalCardDebtMinor <= 0 || eligiblePayAccounts.length === 0;
+
   return (
     <>
-      <View className="flex-1 justify-between rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark p-4 gap-3.5">
-        <View className="gap-3.5">
-          {/* Card Header */}
-          <View className="flex-row items-start justify-between gap-3">
-            <View className="flex-1 min-w-0 gap-1">
-              <View className="flex-row items-center gap-2">
-                <AppIcon name="creditCard" size={16} color={theme.info} />
-                <ThemedText
-                  className="text-base font-bold text-ledger-ink dark:text-ledger-ink-dark"
-                  numberOfLines={1}
-                >
-                  {account.name}
-                </ThemedText>
-              </View>
-              <ThemedText className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-                {scheduleText}
-                {summary.isDueBeforeNextPayday ? ' · Due before next payday' : ''}
-              </ThemedText>
-            </View>
-
-            <View className="items-end shrink-0">
-              <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                {summary.isPaydownPlan ? 'Next Payment' : 'Upcoming Bill'}
+      {/* Flat Row Inside Grouped Credit Cards Sheet */}
+      <View className="px-4 py-3.5 gap-2.5">
+        <View className="flex-row items-center justify-between gap-3">
+          <Pressable
+            onPress={() => setDetailOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel={`${account.name}, ${rowMeta}, upcoming bill ${formatMinorUnits(
+              summary.upcomingBillMinor,
+              currency,
+            )}`}
+            className="flex-1 min-w-0 min-h-[44px] flex-row items-center justify-between gap-3 active:opacity-75"
+          >
+            <View className="flex-1 min-w-0 gap-0.5">
+              <ThemedText
+                className="text-[15px] leading-[20px] font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+                numberOfLines={1}
+              >
+                {account.name}
               </ThemedText>
               <ThemedText
                 numeric
                 style={TABULAR_NUMS_STYLE}
-                className={`text-xl font-extrabold ${
-                  summary.upcomingBillMinor > 0
-                    ? 'text-ledger-terracotta dark:text-ledger-terracotta-dark'
-                    : 'text-ledger-pine dark:text-ledger-pine-dark'
-                }`}
+                className={`text-[13px] leading-[18px] ${rowMetaTone}`}
+                numberOfLines={1}
               >
-                {formatMinorUnits(summary.upcomingBillMinor, currency)}
+                {rowMeta}
               </ThemedText>
             </View>
-          </View>
 
-          {/* Credit Limit & Utilization Bar */}
-          {summary.creditLimitMinor !== null ? (
-            <View className="gap-1.5">
-              <View className="flex-row flex-wrap items-center justify-between gap-2">
-                <ThemedText
-                  numeric
-                  style={TABULAR_NUMS_STYLE}
-                  className="text-xs font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
-                >
-                  Used {formatMinorUnits(summary.totalCardDebtMinor, currency)} /{' '}
-                  {formatMinorUnits(summary.creditLimitMinor, currency)} (
-                  {summary.utilizationPercent ?? 0}%)
-                </ThemedText>
-                <ThemedText
-                  numeric
-                  style={TABULAR_NUMS_STYLE}
-                  className="text-xs font-bold text-ledger-pine dark:text-ledger-pine-dark"
-                >
-                  Avail {formatMinorUnits(summary.availableCreditMinor ?? 0, currency)}
-                </ThemedText>
-              </View>
-              <View className="h-2 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark overflow-hidden">
-                <View
-                  className={`h-full rounded-full ${utilizationBarTone}`}
-                  style={{ width: `${summary.utilizationPercent ?? 0}%` }}
-                />
-              </View>
-            </View>
-          ) : null}
-
-          {/* Breakdown Pill Box */}
-          <View className="p-3 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark gap-1.5">
-            {summary.isPaydownPlan ? (
-              <>
-                <View className="flex-row items-center justify-between gap-2">
-                  <ThemedText className="flex-1 min-w-0 text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-                    Balance owed
-                  </ThemedText>
-                  <ThemedText
-                    numeric
-                    style={TABULAR_NUMS_STYLE}
-                    className="shrink-0 text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark"
-                  >
-                    {formatMinorUnits(summary.totalCardDebtMinor, currency)}
-                  </ThemedText>
-                </View>
-
-                <View className="flex-row items-center justify-between gap-2">
-                  <ThemedText className="flex-1 min-w-0 text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-                    Monthly paydown plan
-                  </ThemedText>
-                  <ThemedText
-                    numeric
-                    style={TABULAR_NUMS_STYLE}
-                    className="shrink-0 text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark"
-                  >
-                    {formatMinorUnits(summary.monthlyPaymentTargetMinor ?? 0, currency)} / mo
-                  </ThemedText>
-                </View>
-
-                {summary.remainingPaymentsCount !== null &&
-                summary.remainingPaymentsCount > 0 ? (
-                  <View className="flex-row items-center justify-between gap-2 pt-1.5 border-t border-ledger-border dark:border-ledger-border-dark">
-                    <ThemedText className="flex-1 min-w-0 text-xs text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                      Estimated payoff
-                    </ThemedText>
-                    <ThemedText
-                      numeric
-                      style={TABULAR_NUMS_STYLE}
-                      className="shrink-0 text-xs font-semibold text-ledger-teal dark:text-ledger-teal-dark"
-                    >
-                      {summary.remainingPaymentsCount}{' '}
-                      {summary.remainingPaymentsCount === 1 ? 'payment' : 'payments'} left
-                      {summary.finalPaymentMinor !== null &&
-                      summary.finalPaymentMinor !== summary.monthlyPaymentTargetMinor
-                        ? ` · final ${formatMinorUnits(summary.finalPaymentMinor, currency)}`
-                        : ''}
-                    </ThemedText>
-                  </View>
-                ) : null}
-              </>
-            ) : (
-              <>
-                <View className="flex-row items-center justify-between gap-2">
-                  <ThemedText className="flex-1 min-w-0 text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-                    Day-to-day swipes owed
-                  </ThemedText>
-                  <ThemedText
-                    numeric
-                    style={TABULAR_NUMS_STYLE}
-                    className="shrink-0 text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark"
-                  >
-                    {formatMinorUnits(summary.swipesOwedMinor, currency)}
-                  </ThemedText>
-                </View>
-
-                <View className="flex-row items-center justify-between gap-2">
-                  <ThemedText className="flex-1 min-w-0 text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-                    Monthly installment slices due ({summary.unpaidInstallmentsThisPeriod.length})
-                  </ThemedText>
-                  <ThemedText
-                    numeric
-                    style={TABULAR_NUMS_STYLE}
-                    className="shrink-0 text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark"
-                  >
-                    {formatMinorUnits(summary.installmentsDueThisPeriodMinor, currency)}
-                  </ThemedText>
-                </View>
-
-                {summary.futureInstallmentsRemainingMinor > 0 ? (
-                  <View className="flex-row items-center justify-between gap-2 pt-1.5 border-t border-ledger-border dark:border-ledger-border-dark">
-                    <ThemedText className="flex-1 min-w-0 text-xs text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                      Future installment months remaining
-                    </ThemedText>
-                    <ThemedText
-                      numeric
-                      style={TABULAR_NUMS_STYLE}
-                      className="shrink-0 text-xs font-semibold text-ledger-teal dark:text-ledger-teal-dark"
-                    >
-                      {formatMinorUnits(summary.futureInstallmentsRemainingMinor, currency)}
-                    </ThemedText>
-                  </View>
-                ) : null}
-              </>
-            )}
-          </View>
-
-        {/* Active Card Installments List */}
-        {summary.installments.length > 0 ? (
-          <View className="gap-2">
-            <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-              Card Installments
+            <ThemedText
+              numeric
+              style={TABULAR_NUMS_STYLE}
+              className={`shrink-0 text-[15px] font-bold ${
+                summary.upcomingBillMinor === 0
+                  ? 'text-ledger-pine dark:text-ledger-pine-dark'
+                  : 'text-ledger-ink dark:text-ledger-ink-dark'
+              }`}
+            >
+              {formatMinorUnits(summary.upcomingBillMinor, currency)}
             </ThemedText>
-            {summary.installments.map((inst) => {
-              const progress = computeInstallmentProgress(inst);
-              const instStatus = getCommitmentDueStatus(inst);
-              const isPaidThisMonth = instStatus.isPaid;
-              const canUndoPaid =
-                (isPaidThisMonth || progress.isPaidOff) &&
-                Boolean(inst.lastPaidPeriod || inst.lastPaidTransactionId);
-              const canPayOrAdvance = !progress.isPaidOff;
-              const isAdvanceInst =
-                instStatus.isPaid || instStatus.state === 'FUTURE_MONTH';
-              const isConfirming = confirmDeleteId === inst.id;
-              const isConfirmingUndo = confirmUndoId === inst.id;
-              return (
-                <View
-                  key={inst.id}
-                  className="p-3 rounded-xl bg-ledger-canvas dark:bg-ledger-canvas-dark border border-ledger-border dark:border-ledger-border-dark gap-2"
+          </Pressable>
+
+          <Pressable
+            onPress={handleOpenPayModal}
+            disabled={isPayDisabled}
+            accessibilityRole="button"
+            accessibilityLabel={
+              isAdvanceCardMode
+                ? `Advance pay ${account.name}`
+                : summary.isPaydownPlan
+                  ? `Pay ${account.name}`
+                  : `Pay bill for ${account.name}`
+            }
+            className={`shrink-0 min-h-[44px] min-w-[44px] px-3.5 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center ${
+              isPayDisabled ? 'opacity-45' : 'active:bg-ledger-selected dark:active:bg-ledger-selected-dark'
+            }`}
+          >
+            <ThemedText className="text-[13px] font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+              {payPillLabel}
+            </ThemedText>
+          </Pressable>
+        </View>
+
+        {summary.creditLimitMinor !== null ? (
+          <Pressable
+            onPress={() => setDetailOpen(true)}
+            accessible={false}
+            className="h-1 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark overflow-hidden"
+          >
+            <View
+              className={`h-full rounded-full ${utilizationBarTone}`}
+              style={{ width: `${utilizationPct}%` }}
+            />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {/* Card Detail Bottom Sheet */}
+      <Modal
+        visible={detailOpen}
+        transparent
+        animationType={isDesktop ? 'fade' : 'slide'}
+        onRequestClose={() => {
+          if (!isUnpaying && !isUnpayingBill) setDetailOpen(false);
+        }}
+      >
+        <View
+          className={`flex-1 bg-black/50 ${
+            isDesktop ? 'items-center justify-center p-4' : 'justify-end'
+          }`}
+        >
+          <Pressable
+            onPress={() => {
+              if (!isUnpaying && !isUnpayingBill) setDetailOpen(false);
+            }}
+            disabled={isUnpaying || isUnpayingBill}
+            accessibilityRole="button"
+            accessibilityLabel="Close card details"
+            className="absolute inset-0"
+          />
+
+          <SafeAreaView
+            edges={isDesktop ? [] : ['bottom', 'left', 'right']}
+            style={sheetWidth ? { width: sheetWidth } : undefined}
+            className={`relative z-10 w-full max-h-[90%] bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark overflow-hidden ${
+              isDesktop ? 'rounded-2xl' : 'rounded-t-3xl'
+            }`}
+          >
+            {!isDesktop ? (
+              <View className="items-center pt-2.5 pb-1">
+                <View className="w-9 h-1 rounded-full bg-ledger-border-strong dark:bg-ledger-border-strong-dark" />
+              </View>
+            ) : null}
+
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ padding: 20, gap: 16 }}
+            >
+              {/* Sheet Header */}
+              <View className="flex-row items-start justify-between gap-3">
+                <View className="flex-1 min-w-0 gap-1">
+                  <View className="flex-row items-center gap-2">
+                    <AppIcon name="creditCard" size={16} color={theme.primary} />
+                    <ThemedText
+                      accessibilityRole="header"
+                      className="text-lg font-bold tracking-tight text-ledger-ink dark:text-ledger-ink-dark flex-shrink"
+                      numberOfLines={1}
+                    >
+                      {account.name}
+                    </ThemedText>
+                  </View>
+                  <ThemedText className="text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                    {scheduleText}
+                    {summary.isDueBeforeNextPayday ? ' · Due before next payday' : ''}
+                  </ThemedText>
+                </View>
+
+                <Pressable
+                  onPress={() => setDetailOpen(false)}
+                  disabled={isUnpaying || isUnpayingBill}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close dialog"
+                  className="w-11 h-11 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center active:opacity-75"
                 >
-                  <View className="flex-row items-center justify-between gap-2">
-                    <View className="flex-1 min-w-0">
+                  <AppIcon name="close" size={18} color={theme.textSecondary} />
+                </Pressable>
+              </View>
+
+              {/* Upcoming Bill & Limit Summary */}
+              <View className="gap-2.5">
+                <View className="flex-row items-baseline justify-between gap-3 flex-wrap">
+                  <View>
+                    <ThemedText className="text-[13px] font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                      {summary.isPaydownPlan ? 'Next payment' : 'Upcoming bill'}
+                    </ThemedText>
+                    <ThemedText
+                      numeric
+                      style={TABULAR_NUMS_STYLE}
+                      className={`text-[30px] leading-[36px] font-bold tracking-tight ${
+                        summary.upcomingBillMinor > 0
+                          ? 'text-ledger-ink dark:text-ledger-ink-dark'
+                          : 'text-ledger-pine dark:text-ledger-pine-dark'
+                      }`}
+                    >
+                      {formatMinorUnits(summary.upcomingBillMinor, currency)}
+                    </ThemedText>
+                  </View>
+
+                  <View className="items-end">
+                    <ThemedText className="text-[13px] font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                      Total owed
+                    </ThemedText>
+                    <ThemedText
+                      numeric
+                      style={TABULAR_NUMS_STYLE}
+                      className="text-[16px] font-bold text-ledger-ink dark:text-ledger-ink-dark"
+                    >
+                      {formatMinorUnits(summary.totalCardDebtMinor, currency)}
+                    </ThemedText>
+                  </View>
+                </View>
+
+                {summary.creditLimitMinor !== null ? (
+                  <View className="gap-1.5">
+                    <View className="flex-row items-center justify-between gap-2">
                       <ThemedText
-                        className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark"
-                        numberOfLines={1}
+                        numeric
+                        style={TABULAR_NUMS_STYLE}
+                        className="text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
                       >
-                        {inst.name}
+                        {utilizationPct}% of {formatMinorUnits(summary.creditLimitMinor, currency)}
                       </ThemedText>
                       <ThemedText
                         numeric
-                        className="text-[11px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
+                        style={TABULAR_NUMS_STYLE}
+                        className="text-[13px] font-semibold text-ledger-pine dark:text-ledger-pine-dark"
                       >
-                        {progress.totalCount > 0
-                          ? `${progress.paidCount}/${progress.totalCount} months paid`
-                          : 'Ongoing monthly'}
-                        {progress.isPaidOff
-                          ? ' · Paid Off'
-                          : instStatus.isPaidAhead && instStatus.paidThroughPeriod
-                            ? ` · Paid thru ${formatPeriodMonthShort(instStatus.paidThroughPeriod)}`
-                            : isPaidThisMonth
-                              ? ' · Paid this month'
-                              : ''}
+                        Avail {formatMinorUnits(summary.availableCreditMinor ?? 0, currency)}
                       </ThemedText>
                     </View>
-                    <ThemedText
-                      numeric
-                      style={TABULAR_NUMS_STYLE}
-                      className="text-xs font-extrabold text-ledger-ink dark:text-ledger-ink-dark"
-                    >
-                      {formatMinorUnits(inst.amountMinor, inst.currency)} / mo
-                    </ThemedText>
+                    <View className="h-1.5 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark overflow-hidden">
+                      <View
+                        className={`h-full rounded-full ${utilizationBarTone}`}
+                        style={{ width: `${utilizationPct}%` }}
+                      />
+                    </View>
                   </View>
+                ) : null}
+              </View>
 
-                  <View className="flex-row flex-wrap justify-end gap-2">
-                    {isConfirmingUndo ? (
-                      <>
-                        <Pressable
-                          onPress={() => setConfirmUndoId(null)}
-                          disabled={isUnpaying}
-                          accessibilityRole="button"
-                          accessibilityLabel="Cancel undo installment payment"
-                          className="min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark justify-center"
+              {/* Breakdown Well */}
+              <View className="p-3.5 rounded-2xl bg-ledger-subtle dark:bg-ledger-subtle-dark gap-2">
+                {summary.isPaydownPlan ? (
+                  <>
+                    <View className="flex-row items-center justify-between gap-2">
+                      <ThemedText className="flex-1 min-w-0 text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                        Balance owed
+                      </ThemedText>
+                      <ThemedText
+                        numeric
+                        style={TABULAR_NUMS_STYLE}
+                        className="shrink-0 text-[13px] font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+                      >
+                        {formatMinorUnits(summary.totalCardDebtMinor, currency)}
+                      </ThemedText>
+                    </View>
+
+                    <View className="flex-row items-center justify-between gap-2">
+                      <ThemedText className="flex-1 min-w-0 text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                        Monthly paydown plan
+                      </ThemedText>
+                      <ThemedText
+                        numeric
+                        style={TABULAR_NUMS_STYLE}
+                        className="shrink-0 text-[13px] font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+                      >
+                        {formatMinorUnits(summary.monthlyPaymentTargetMinor ?? 0, currency)} / mo
+                      </ThemedText>
+                    </View>
+
+                    {summary.remainingPaymentsCount !== null &&
+                    summary.remainingPaymentsCount > 0 ? (
+                      <View className="flex-row items-center justify-between gap-2 pt-2 border-t border-ledger-border dark:border-ledger-border-dark">
+                        <ThemedText className="flex-1 min-w-0 text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                          Estimated payoff
+                        </ThemedText>
+                        <ThemedText
+                          numeric
+                          style={TABULAR_NUMS_STYLE}
+                          className="shrink-0 text-[13px] font-semibold text-ledger-teal dark:text-ledger-teal-dark"
                         >
-                          <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
-                            Cancel
-                          </ThemedText>
-                        </Pressable>
-                        <Pressable
-                          onPress={() => {
-                            setConfirmUndoId(null);
-                            onUnpayInstallment(inst);
-                          }}
-                          disabled={isUnpaying}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Confirm undo payment for ${inst.name}`}
-                          className="min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg bg-ledger-ochre dark:bg-ledger-ochre-dark justify-center"
+                          {summary.remainingPaymentsCount}{' '}
+                          {summary.remainingPaymentsCount === 1 ? 'payment' : 'payments'} left
+                          {summary.finalPaymentMinor !== null &&
+                          summary.finalPaymentMinor !== summary.monthlyPaymentTargetMinor
+                            ? ` · final ${formatMinorUnits(summary.finalPaymentMinor, currency)}`
+                            : ''}
+                        </ThemedText>
+                      </View>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    <View className="flex-row items-center justify-between gap-2">
+                      <ThemedText className="flex-1 min-w-0 text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                        Day-to-day swipes owed
+                      </ThemedText>
+                      <ThemedText
+                        numeric
+                        style={TABULAR_NUMS_STYLE}
+                        className="shrink-0 text-[13px] font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+                      >
+                        {formatMinorUnits(summary.swipesOwedMinor, currency)}
+                      </ThemedText>
+                    </View>
+
+                    <View className="flex-row items-center justify-between gap-2">
+                      <ThemedText className="flex-1 min-w-0 text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                        Installment slices due ({summary.unpaidInstallmentsThisPeriod.length})
+                      </ThemedText>
+                      <ThemedText
+                        numeric
+                        style={TABULAR_NUMS_STYLE}
+                        className="shrink-0 text-[13px] font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+                      >
+                        {formatMinorUnits(summary.installmentsDueThisPeriodMinor, currency)}
+                      </ThemedText>
+                    </View>
+
+                    {summary.futureInstallmentsRemainingMinor > 0 ? (
+                      <View className="flex-row items-center justify-between gap-2 pt-2 border-t border-ledger-border dark:border-ledger-border-dark">
+                        <ThemedText className="flex-1 min-w-0 text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                          Future installments remaining
+                        </ThemedText>
+                        <ThemedText
+                          numeric
+                          style={TABULAR_NUMS_STYLE}
+                          className="shrink-0 text-[13px] font-semibold text-ledger-teal dark:text-ledger-teal-dark"
                         >
-                          <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-ledger-canvas-dark">
-                            Confirm Undo
-                          </ThemedText>
-                        </Pressable>
-                      </>
-                    ) : isConfirming ? (
-                      <>
-                        <Pressable
-                          onPress={() => setConfirmDeleteId(null)}
-                          accessibilityRole="button"
-                          accessibilityLabel="Cancel delete installment"
-                          className="min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark justify-center"
-                        >
-                          <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
-                            Cancel
-                          </ThemedText>
-                        </Pressable>
-                        <Pressable
-                          onPress={() => {
-                            setConfirmDeleteId(null);
-                            onDeleteInstallment(inst.id);
-                          }}
-                          accessibilityRole="button"
-                          accessibilityLabel="Confirm delete installment"
-                          className="min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg bg-ledger-terracotta dark:bg-ledger-terracotta-dark justify-center"
-                        >
-                          <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-ledger-canvas-dark">
-                            Confirm
-                          </ThemedText>
-                        </Pressable>
-                      </>
-                    ) : (
-                      <>
-                        {canPayOrAdvance ? (
-                          <Pressable
-                            onPress={() =>
-                              onPayInstallment(
-                                inst,
-                                isAdvanceInst ? 'advance' : 'pay',
-                              )
-                            }
-                            accessibilityRole="button"
-                            accessibilityLabel={
-                              isAdvanceInst
-                                ? `Advance pay ${inst.name}`
-                                : `Pay ${inst.name}`
-                            }
-                            className={`min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg justify-center ${
-                              isAdvanceInst
-                                ? 'bg-brand-50 dark:bg-brand-950 border border-brand-500 dark:border-brand-400'
-                                : 'bg-brand-500 dark:bg-brand-400'
-                            }`}
-                          >
-                            <ThemedText
-                              className={`text-xs font-bold ${
-                                isAdvanceInst
-                                  ? 'text-brand-500 dark:text-brand-400'
-                                  : 'text-ledger-canvas dark:text-brand-900'
-                              }`}
-                            >
-                              {isAdvanceInst ? 'Advance Pay' : 'Pay'}
-                            </ThemedText>
-                          </Pressable>
-                        ) : null}
-                        {canUndoPaid ? (
-                          <Pressable
-                            onPress={() => {
-                              setConfirmDeleteId(null);
-                              setConfirmUndoId(inst.id);
-                            }}
-                            disabled={isUnpaying}
-                            accessibilityRole="button"
-                            accessibilityLabel={`Undo payment for ${inst.name}`}
-                            className="min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg bg-ledger-ochre-soft dark:bg-ledger-ochre-dark-soft border border-ledger-border dark:border-ledger-border-dark flex-row items-center justify-center gap-1.5 active:opacity-75"
-                          >
-                            <AppIcon name="undo" size={13} color={theme.warning} />
-                            <ThemedText className="text-xs font-bold text-ledger-ochre dark:text-ledger-ochre-dark">
-                              Undo Paid
-                            </ThemedText>
-                          </Pressable>
-                        ) : null}
-                        <Pressable
-                          onPress={() => onEditInstallment(inst)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Edit ${inst.name}`}
-                          className="min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark justify-center"
-                        >
-                          <ThemedText className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark">
-                            Edit
-                          </ThemedText>
-                        </Pressable>
-                        <Pressable
-                          onPress={() => {
-                            setConfirmUndoId(null);
-                            setConfirmDeleteId(inst.id);
-                          }}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Delete ${inst.name}`}
-                          className="min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg bg-ledger-terracotta-soft dark:bg-ledger-terracotta-dark-soft border border-ledger-border dark:border-ledger-border-dark justify-center"
-                        >
-                          <ThemedText className="text-xs font-semibold text-ledger-terracotta dark:text-ledger-terracotta-dark">
-                            Delete
-                          </ThemedText>
-                        </Pressable>
-                      </>
-                    )}
+                          {formatMinorUnits(summary.futureInstallmentsRemainingMinor, currency)}
+                        </ThemedText>
+                      </View>
+                    ) : null}
+                  </>
+                )}
+              </View>
+
+              {/* Active Card Installments */}
+              {summary.installments.length > 0 ? (
+                <View className="gap-2">
+                  <ThemedText className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                    Card installments ({summary.installments.length})
+                  </ThemedText>
+                  <View className="rounded-2xl border border-ledger-border dark:border-ledger-border-dark overflow-hidden">
+                    {summary.installments.map((inst, index) => {
+                      const progress = computeInstallmentProgress(inst);
+                      const instStatus = getCommitmentDueStatus(inst);
+                      const isPaidThisMonth = instStatus.isPaid;
+                      const canUndoPaid =
+                        (isPaidThisMonth || progress.isPaidOff) &&
+                        Boolean(inst.lastPaidPeriod || inst.lastPaidTransactionId);
+                      const canPayOrAdvance = !progress.isPaidOff;
+                      const isAdvanceInst =
+                        instStatus.isPaid || instStatus.state === 'FUTURE_MONTH';
+                      const isConfirming = confirmDeleteId === inst.id;
+                      const isConfirmingUndo = confirmUndoId === inst.id;
+                      return (
+                        <View key={inst.id}>
+                          {index > 0 ? (
+                            <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark ml-3.5" />
+                          ) : null}
+                          <View className="p-3.5 gap-2.5">
+                            <View className="flex-row items-center justify-between gap-2">
+                              <View className="flex-1 min-w-0 gap-0.5">
+                                <ThemedText
+                                  className="text-[14px] font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+                                  numberOfLines={1}
+                                >
+                                  {inst.name}
+                                </ThemedText>
+                                <ThemedText
+                                  numeric
+                                  style={TABULAR_NUMS_STYLE}
+                                  className="text-[12px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
+                                >
+                                  {progress.totalCount > 0
+                                    ? `${progress.paidCount}/${progress.totalCount} months paid`
+                                    : 'Ongoing monthly'}
+                                  {progress.isPaidOff
+                                    ? ' · Paid off'
+                                    : instStatus.isPaidAhead && instStatus.paidThroughPeriod
+                                      ? ` · Paid thru ${formatPeriodMonthShort(instStatus.paidThroughPeriod)}`
+                                      : isPaidThisMonth
+                                        ? ' · Paid this month'
+                                        : ''}
+                                </ThemedText>
+                              </View>
+                              <ThemedText
+                                numeric
+                                style={TABULAR_NUMS_STYLE}
+                                className="text-[14px] font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+                              >
+                                {formatMinorUnits(inst.amountMinor, inst.currency)} / mo
+                              </ThemedText>
+                            </View>
+
+                            <View className="flex-row flex-wrap justify-end gap-2">
+                              {isConfirmingUndo ? (
+                                <>
+                                  <Pressable
+                                    onPress={() => setConfirmUndoId(null)}
+                                    disabled={isUnpaying}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Cancel undo installment payment"
+                                    className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark justify-center active:opacity-75"
+                                  >
+                                    <ThemedText className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+                                      Cancel
+                                    </ThemedText>
+                                  </Pressable>
+                                  <Pressable
+                                    onPress={() => {
+                                      setConfirmUndoId(null);
+                                      runAfterDetailClose(() => onUnpayInstallment(inst));
+                                    }}
+                                    disabled={isUnpaying}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`Confirm undo payment for ${inst.name}`}
+                                    className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-ledger-ochre dark:bg-ledger-ochre-dark justify-center active:opacity-85"
+                                  >
+                                    <ThemedText className="text-xs font-semibold text-ledger-canvas dark:text-ledger-canvas-dark">
+                                      Confirm Undo
+                                    </ThemedText>
+                                  </Pressable>
+                                </>
+                              ) : isConfirming ? (
+                                <>
+                                  <Pressable
+                                    onPress={() => setConfirmDeleteId(null)}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Cancel delete installment"
+                                    className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark justify-center active:opacity-75"
+                                  >
+                                    <ThemedText className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+                                      Cancel
+                                    </ThemedText>
+                                  </Pressable>
+                                  <Pressable
+                                    onPress={() => {
+                                      setConfirmDeleteId(null);
+                                      runAfterDetailClose(() => onDeleteInstallment(inst.id));
+                                    }}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Confirm delete installment"
+                                    className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-ledger-terracotta dark:bg-ledger-terracotta-dark justify-center active:opacity-85"
+                                  >
+                                    <ThemedText className="text-xs font-semibold text-ledger-canvas dark:text-ledger-canvas-dark">
+                                      Confirm Delete
+                                    </ThemedText>
+                                  </Pressable>
+                                </>
+                              ) : (
+                                <>
+                                  {canPayOrAdvance ? (
+                                    <Pressable
+                                      onPress={() =>
+                                        runAfterDetailClose(() =>
+                                          onPayInstallment(
+                                            inst,
+                                            isAdvanceInst ? 'advance' : 'pay',
+                                          ),
+                                        )
+                                      }
+                                      accessibilityRole="button"
+                                      accessibilityLabel={
+                                        isAdvanceInst
+                                          ? `Advance pay ${inst.name}`
+                                          : `Pay ${inst.name}`
+                                      }
+                                      className={`min-h-[44px] min-w-[44px] px-3 rounded-xl justify-center active:opacity-85 ${
+                                        isAdvanceInst
+                                          ? 'bg-brand-50 dark:bg-brand-950'
+                                          : 'bg-ledger-action dark:bg-ledger-action-dark'
+                                      }`}
+                                    >
+                                      <ThemedText
+                                        className={`text-xs font-semibold ${
+                                          isAdvanceInst
+                                            ? 'text-brand-500 dark:text-brand-400'
+                                            : 'text-ledger-on-action dark:text-ledger-on-action-dark'
+                                        }`}
+                                      >
+                                        {isAdvanceInst ? 'Advance Pay' : 'Pay'}
+                                      </ThemedText>
+                                    </Pressable>
+                                  ) : null}
+                                  {canUndoPaid ? (
+                                    <Pressable
+                                      onPress={() => {
+                                        setConfirmDeleteId(null);
+                                        setConfirmUndoId(inst.id);
+                                      }}
+                                      disabled={isUnpaying}
+                                      accessibilityRole="button"
+                                      accessibilityLabel={`Undo payment for ${inst.name}`}
+                                      className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-ledger-ochre-soft dark:bg-ledger-ochre-dark-soft flex-row items-center justify-center gap-1.5 active:opacity-75"
+                                    >
+                                      <AppIcon name="undo" size={13} color={theme.warning} />
+                                      <ThemedText className="text-xs font-semibold text-ledger-ochre dark:text-ledger-ochre-dark">
+                                        Undo Paid
+                                      </ThemedText>
+                                    </Pressable>
+                                  ) : null}
+                                  <Pressable
+                                    onPress={() =>
+                                      runAfterDetailClose(() => onEditInstallment(inst))
+                                    }
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`Edit ${inst.name}`}
+                                    className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark justify-center active:opacity-75"
+                                  >
+                                    <ThemedText className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+                                      Edit
+                                    </ThemedText>
+                                  </Pressable>
+                                  <Pressable
+                                    onPress={() => {
+                                      setConfirmUndoId(null);
+                                      setConfirmDeleteId(inst.id);
+                                    }}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`Delete ${inst.name}`}
+                                    className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-ledger-terracotta-soft dark:bg-ledger-terracotta-dark-soft justify-center active:opacity-75"
+                                  >
+                                    <ThemedText className="text-xs font-semibold text-ledger-terracotta dark:text-ledger-terracotta-dark">
+                                      Delete
+                                    </ThemedText>
+                                  </Pressable>
+                                </>
+                              )}
+                            </View>
+                          </View>
+                        </View>
+                      );
+                    })}
                   </View>
                 </View>
-              );
-            })}
-          </View>
-        ) : null}
-        </View>
-
-        {/* Card Action Footer */}
-        <View className="flex-row flex-wrap gap-2 pt-1">
-          {confirmUndoCard ? (
-            <>
-              <Pressable
-                onPress={() => setConfirmUndoCard(false)}
-                disabled={isUnpayingBill}
-                accessibilityRole="button"
-                accessibilityLabel="Cancel undo credit card payment"
-                className="flex-1 min-w-[120px] min-h-[44px] px-3.5 py-2.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-75"
-              >
-                <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
-                  Cancel
-                </ThemedText>
-              </Pressable>
-              <Pressable
-                onPress={() => {
-                  setConfirmUndoCard(false);
-                  onUnpayBill(account);
-                }}
-                disabled={isUnpayingBill}
-                accessibilityRole="button"
-                accessibilityLabel={`Confirm undo payment for ${account.name}`}
-                className="flex-1 min-w-[140px] min-h-[44px] px-3.5 py-2.5 rounded-xl bg-ledger-ochre dark:bg-ledger-ochre-dark items-center justify-center active:opacity-85"
-              >
-                <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-ledger-canvas-dark">
-                  Confirm Undo
-                </ThemedText>
-              </Pressable>
-            </>
-          ) : (
-            <>
-              <Pressable
-                onPress={() => onAddInstallment(account.id)}
-                accessibilityRole="button"
-                accessibilityLabel={`Add installment to ${account.name}`}
-                className="flex-1 min-w-[140px] min-h-[44px] px-3.5 py-2.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-75"
-              >
-                <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
-                  + Add Installment
-                </ThemedText>
-              </Pressable>
-
-              {canUndoLastCardPayment ? (
-                <Pressable
-                  onPress={() => setConfirmUndoCard(true)}
-                  disabled={isUnpayingBill}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Undo last payment for ${account.name}`}
-                  className="min-h-[44px] min-w-[44px] px-3.5 py-2.5 rounded-xl bg-ledger-ochre-soft dark:bg-ledger-ochre-dark-soft border border-ledger-border dark:border-ledger-border-dark flex-row items-center justify-center gap-1.5 active:opacity-75"
-                >
-                  <AppIcon name="undo" size={14} color={theme.warning} />
-                  <ThemedText className="text-xs font-bold text-ledger-ochre dark:text-ledger-ochre-dark">
-                    Undo Paid
-                  </ThemedText>
-                </Pressable>
               ) : null}
 
-              <Pressable
-                onPress={handleOpenPayModal}
-                disabled={summary.totalCardDebtMinor <= 0 || eligiblePayAccounts.length === 0}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  isAdvanceCardMode
-                    ? `Advance pay ${account.name}`
-                    : summary.isPaydownPlan
-                      ? `Pay ${account.name}`
-                      : `Pay full bill for ${account.name}`
-                }
-                className={`flex-1 min-w-[140px] min-h-[44px] px-4 py-2.5 rounded-xl bg-brand-500 dark:bg-brand-400 items-center justify-center ${
-                  summary.totalCardDebtMinor <= 0 || eligiblePayAccounts.length === 0
-                    ? 'opacity-45'
-                    : 'active:opacity-90'
-                }`}
-              >
-                <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-brand-900">
-                  {payButtonLabel}
-                </ThemedText>
-              </Pressable>
-            </>
-          )}
+              {/* Sheet Footer Actions */}
+              <View className="gap-2.5 pt-2 border-t border-ledger-border dark:border-ledger-border-dark">
+                {confirmUndoCard ? (
+                  <View className="gap-2">
+                    <ThemedText className="text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary text-center">
+                      Reverse the last recorded payment for {account.name}?
+                    </ThemedText>
+                    <View className="flex-row gap-2.5">
+                      <Pressable
+                        onPress={() => setConfirmUndoCard(false)}
+                        disabled={isUnpayingBill}
+                        accessibilityRole="button"
+                        accessibilityLabel="Cancel undo credit card payment"
+                        className="flex-1 min-h-[44px] rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center active:opacity-75"
+                      >
+                        <ThemedText className="text-[14px] font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+                          Cancel
+                        </ThemedText>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          setConfirmUndoCard(false);
+                          runAfterDetailClose(() => onUnpayBill(account));
+                        }}
+                        disabled={isUnpayingBill}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Confirm undo payment for ${account.name}`}
+                        className="flex-1 min-h-[44px] rounded-xl bg-ledger-ochre dark:bg-ledger-ochre-dark items-center justify-center active:opacity-85"
+                      >
+                        <ThemedText className="text-[14px] font-semibold text-ledger-canvas dark:text-ledger-canvas-dark">
+                          Confirm Undo
+                        </ThemedText>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : (
+                  <>
+                    <Pressable
+                      onPress={() => runAfterDetailClose(handleOpenPayModal)}
+                      disabled={isPayDisabled}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        isAdvanceCardMode
+                          ? `Advance pay ${account.name}`
+                          : summary.isPaydownPlan
+                            ? `Pay ${account.name}`
+                            : `Pay full bill for ${account.name}`
+                      }
+                      className={`w-full min-h-[48px] rounded-xl bg-ledger-action dark:bg-ledger-action-dark items-center justify-center ${
+                        isPayDisabled ? 'opacity-45' : 'active:opacity-90'
+                      }`}
+                    >
+                      <ThemedText className="text-[15px] font-semibold text-ledger-on-action dark:text-ledger-on-action-dark">
+                        {payButtonLabel}
+                      </ThemedText>
+                    </Pressable>
+
+                    <View className="flex-row gap-2.5">
+                      <Pressable
+                        onPress={() =>
+                          runAfterDetailClose(() => onAddInstallment(account.id))
+                        }
+                        accessibilityRole="button"
+                        accessibilityLabel={`Add installment to ${account.name}`}
+                        className="flex-1 min-h-[44px] px-3 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center active:opacity-75"
+                      >
+                        <ThemedText className="text-[13px] font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+                          + Add Installment
+                        </ThemedText>
+                      </Pressable>
+
+                      {canUndoLastCardPayment ? (
+                        <Pressable
+                          onPress={() => setConfirmUndoCard(true)}
+                          disabled={isUnpayingBill}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Undo last payment for ${account.name}`}
+                          className="min-h-[44px] min-w-[44px] px-4 rounded-xl bg-ledger-ochre-soft dark:bg-ledger-ochre-dark-soft flex-row items-center justify-center gap-1.5 active:opacity-75"
+                        >
+                          <AppIcon name="undo" size={14} color={theme.warning} />
+                          <ThemedText className="text-[13px] font-semibold text-ledger-ochre dark:text-ledger-ochre-dark">
+                            Undo Paid
+                          </ThemedText>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  </>
+                )}
+              </View>
+            </ScrollView>
+          </SafeAreaView>
         </View>
-      </View>
+      </Modal>
 
       {/* Pay Full Credit Card Bill Modal */}
       <Modal
@@ -797,7 +1026,7 @@ export function CreditCardDebtCard({
                 contentContainerStyle={{ padding: 20, gap: 16 }}
               >
                 <View className="flex-row items-center justify-between gap-2">
-                  <View className="flex-1">
+                  <View className="flex-1 min-w-0">
                     <ThemedText
                       accessibilityRole="header"
                       className="text-lg font-bold text-ledger-ink dark:text-ledger-ink-dark"
@@ -808,7 +1037,7 @@ export function CreditCardDebtCard({
                           ? 'Pay Credit Card'
                           : 'Pay Full Card Bill'}
                     </ThemedText>
-                    <ThemedText className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                    <ThemedText className="text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
                       {isAdvanceCardMode
                         ? `${account.name} · covers upcoming month(s) and reduces balance`
                         : summary.isPaydownPlan
@@ -822,7 +1051,7 @@ export function CreditCardDebtCard({
                     disabled={payBillMutation.isPending}
                     accessibilityRole="button"
                     accessibilityLabel="Close dialog"
-                    className="min-h-[44px] min-w-[44px] rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center"
+                    className="w-11 h-11 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center active:opacity-75"
                   >
                     <AppIcon name="close" size={18} color={theme.textSecondary} />
                   </Pressable>
@@ -831,9 +1060,9 @@ export function CreditCardDebtCard({
                 {payError ? (
                   <View
                     accessibilityRole="alert"
-                    className="p-3 rounded-xl bg-ledger-terracotta-soft dark:bg-ledger-terracotta-dark-soft border border-ledger-border dark:border-ledger-border-dark"
+                    className="p-3 rounded-xl bg-ledger-terracotta-soft dark:bg-ledger-terracotta-dark-soft"
                   >
-                    <ThemedText className="text-xs font-semibold text-ledger-terracotta dark:text-ledger-terracotta-dark">
+                    <ThemedText className="text-[13px] font-semibold text-ledger-terracotta dark:text-ledger-terracotta-dark">
                       {payError}
                     </ThemedText>
                   </View>
@@ -841,8 +1070,8 @@ export function CreditCardDebtCard({
 
                 {/* Months to Cover / Advance Pay Selector */}
                 <View className="gap-2">
-                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                    Months to Cover / Advance Pay
+                  <ThemedText className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                    Months to cover
                   </ThemedText>
 
                   <View className="flex-row flex-wrap items-center gap-2">
@@ -856,7 +1085,7 @@ export function CreditCardDebtCard({
                           accessibilityRole="button"
                           accessibilityLabel={`Cover ${preset} ${preset === 1 ? 'month' : 'months'}`}
                           accessibilityState={{ selected: isSelected }}
-                          className={`min-h-[44px] min-w-[44px] px-3 py-2 rounded-xl border items-center justify-center ${
+                          className={`min-h-[44px] min-w-[44px] px-3 rounded-xl border items-center justify-center ${
                             isSelected
                               ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                               : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-75'
@@ -864,7 +1093,7 @@ export function CreditCardDebtCard({
                         >
                           <ThemedText
                             numeric
-                            className={`text-xs font-bold ${
+                            className={`text-xs font-semibold ${
                               isSelected
                                 ? 'text-brand-500 dark:text-brand-400'
                                 : 'text-ledger-ink dark:text-ledger-ink-dark'
@@ -882,14 +1111,14 @@ export function CreditCardDebtCard({
                       accessibilityRole="button"
                       accessibilityLabel="Pay off full card balance"
                       accessibilityState={{ selected: isPayOffFull }}
-                      className={`min-h-[44px] px-3 py-2 rounded-xl border items-center justify-center ${
+                      className={`min-h-[44px] px-3 rounded-xl border items-center justify-center ${
                         isPayOffFull
                           ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
                           : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-75'
                       }`}
                     >
                       <ThemedText
-                        className={`text-xs font-bold ${
+                        className={`text-xs font-semibold ${
                           isPayOffFull
                             ? 'text-brand-500 dark:text-brand-400'
                             : 'text-ledger-ink dark:text-ledger-ink-dark'
@@ -936,8 +1165,8 @@ export function CreditCardDebtCard({
                     </View>
                   </View>
 
-                  <View className="px-3 py-2 rounded-xl bg-ledger-pine-soft dark:bg-ledger-pine-dark-soft border border-ledger-border dark:border-ledger-border-dark">
-                    <ThemedText className="text-xs font-semibold text-ledger-pine dark:text-ledger-pine-dark">
+                  <View className="px-3.5 py-2.5 rounded-xl bg-ledger-pine-soft dark:bg-ledger-pine-dark-soft">
+                    <ThemedText className="text-[13px] font-semibold text-ledger-pine dark:text-ledger-pine-dark">
                       {isPayOffFull
                         ? `Settles full card balance (${formatMinorUnits(summary.totalCardDebtMinor, currency)})`
                         : previewPaidThrough
@@ -952,12 +1181,12 @@ export function CreditCardDebtCard({
                 </View>
 
                 <View className="gap-1.5">
-                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                  <ThemedText className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
                     {isPayOffFull
-                      ? `Payoff Amount (${currency})`
+                      ? `Payoff amount (${currency})`
                       : isAdvanceCardMode || advanceMonths > 1
-                        ? `Advance Payment Amount (${currency})`
-                        : `Bill Amount (${currency})`}
+                        ? `Advance payment amount (${currency})`
+                        : `Bill amount (${currency})`}
                   </ThemedText>
                   <TextInput
                     value={amountInput}
@@ -1006,8 +1235,8 @@ export function CreditCardDebtCard({
                 </View>
 
                 <View className="gap-1.5">
-                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                    Payment Date (YYYY-MM-DD)
+                  <ThemedText className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                    Payment date (YYYY-MM-DD)
                   </ThemedText>
                   <TextInput
                     value={dateInput}
@@ -1017,13 +1246,13 @@ export function CreditCardDebtCard({
                     accessibilityLabel="Payment date"
                     editable={!payBillMutation.isPending}
                     style={TABULAR_NUMS_STYLE}
-                    className="h-12 px-4 rounded-xl bg-ledger-canvas dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-sm font-medium"
+                    className="h-12 px-4 rounded-xl bg-ledger-canvas dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-base font-medium"
                   />
                 </View>
 
                 <View className="gap-1.5">
-                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                    Pay From Salary / Bank Account
+                  <ThemedText className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                    Pay from account
                   </ThemedText>
                   <View className="flex-row flex-wrap gap-2">
                     {eligiblePayAccounts.map((acc) => {
@@ -1063,9 +1292,9 @@ export function CreditCardDebtCard({
                     disabled={payBillMutation.isPending}
                     accessibilityRole="button"
                     accessibilityLabel="Cancel payment"
-                    className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center"
+                    className="flex-1 min-h-[48px] rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center active:opacity-75"
                   >
-                    <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
+                    <ThemedText className="text-[14px] font-semibold text-ledger-ink dark:text-ledger-ink-dark">
                       Cancel
                     </ThemedText>
                   </Pressable>
@@ -1081,12 +1310,12 @@ export function CreditCardDebtCard({
                           ? 'Confirm advance card payment'
                           : 'Confirm pay card bill'
                     }
-                    className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-brand-500 dark:bg-brand-400 items-center justify-center"
+                    className="flex-1 min-h-[48px] rounded-xl bg-ledger-action dark:bg-ledger-action-dark items-center justify-center active:opacity-90"
                   >
                     {payBillMutation.isPending ? (
-                      <ActivityIndicator size="small" color={theme.onPrimary} />
+                      <ActivityIndicator size="small" color={theme.onActionPrimary} />
                     ) : (
-                      <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-brand-900">
+                      <ThemedText className="text-[14px] font-semibold text-ledger-on-action dark:text-ledger-on-action-dark">
                         {isPayOffFull
                           ? 'Pay Off Full'
                           : isAdvanceCardMode || advanceMonths > 1

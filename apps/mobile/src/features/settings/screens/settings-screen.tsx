@@ -1,3 +1,4 @@
+import React, { useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -7,12 +8,13 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
 
+import { AppIcon } from '@/common/components/app-icon';
 import { ThemedText } from '@/common/components/themed-text';
 import { BottomTabInset, WebMaxPageWidth } from '@/common/constants/theme';
 import { useRequireAuth } from '@/common/hooks/use-require-auth';
 import { useTheme } from '@/common/hooks/use-theme';
+import { BackupDataModal } from '@/features/accounts/components/backup-data-modal';
 import { ChangePasswordCard } from '../components/change-password-card';
 import { MonthlyBudgetCard } from '../components/monthly-budget-card';
 import { SyncQueueCard } from '../components/sync-queue-card';
@@ -22,7 +24,8 @@ export function SettingsScreen() {
   const { isAuthenticated, user } = useRequireAuth();
   const theme = useTheme();
   const { width } = useWindowDimensions();
-  const isDesktopWeb = Platform.OS === 'web' && width >= 768;
+  const isDesktop = width >= 768;
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
 
   if (!isAuthenticated) {
     return null;
@@ -36,81 +39,72 @@ export function SettingsScreen() {
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           className="flex-1">
-          {!isDesktopWeb && (
-            <View className="px-4 py-3 border-b border-ledger-border dark:border-ledger-border-dark bg-ledger-surface dark:bg-ledger-surface-dark">
-              <View className="flex-row items-center justify-between gap-2">
-                <Pressable
-                  onPress={() => {
-                    if (router.canGoBack()) {
-                      router.back();
-                    } else {
-                      router.replace('/dashboard');
-                    }
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel="Go back"
-                  className="min-h-[44px] px-3.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark active:opacity-75 items-center justify-center">
-                  <ThemedText className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark">
-                    Back
-                  </ThemedText>
-                </Pressable>
-
-                <View className="items-center flex-1 px-1">
-                  <ThemedText
-                    accessibilityRole="header"
-                    className="text-base font-extrabold text-ledger-ink dark:text-ledger-ink-dark text-center"
-                    numberOfLines={1}>
-                    Settings
-                  </ThemedText>
-                  <ThemedText
-                    className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary text-center"
-                    numberOfLines={1}>
-                    Budget, theme &amp; security
-                  </ThemedText>
-                </View>
-
-                <View className="w-16" />
-              </View>
-            </View>
-          )}
-
           <ScrollView
             className="flex-1"
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={{
               width: '100%',
               paddingHorizontal: 16,
-              paddingTop: 16,
+              paddingTop: isDesktop ? 24 : 12,
               paddingBottom: Math.max(96, BottomTabInset + 32),
-              gap: 18,
+              gap: 20,
               ...(Platform.OS === 'web'
                 ? { maxWidth: WebMaxPageWidth, alignSelf: 'center' as const }
                 : {}),
             }}
             showsVerticalScrollIndicator={false}>
-            {isDesktopWeb && (
+            {isDesktop ? (
               <View className="gap-0.5">
                 <ThemedText
                   accessibilityRole="header"
-                  className="text-[28px] leading-9 font-extrabold tracking-tight text-ledger-ink dark:text-ledger-ink-dark">
+                  className="text-2xl font-bold tracking-tight text-ledger-ink dark:text-ledger-ink-dark">
                   Settings
                 </ThemedText>
                 <ThemedText className="text-sm text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-                  Manage monthly budget, appearance, and account security
+                  Manage monthly budget, backups, appearance, and security
                 </ThemedText>
               </View>
-            )}
+            ) : null}
 
-            <View className="p-5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark gap-1.5">
-              <ThemedText className="text-base font-bold text-ledger-ink dark:text-ledger-ink-dark">
+            <View className="gap-2">
+              <ThemedText className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary px-1">
                 Account
               </ThemedText>
-              <ThemedText className="text-sm font-semibold text-ledger-ink dark:text-ledger-ink-dark">
-                {user?.name ?? 'Signed in user'}
-              </ThemedText>
-              <ThemedText className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-                {user?.email ?? ''}
-              </ThemedText>
+              <View className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark overflow-hidden">
+                <View className="px-4 py-3.5 gap-0.5">
+                  <ThemedText className="text-[15px] font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+                    {user?.name ?? 'Signed in user'}
+                  </ThemedText>
+                  {user?.email ? (
+                    <ThemedText className="text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                      {user.email}
+                    </ThemedText>
+                  ) : null}
+                </View>
+
+                <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark ml-4" />
+
+                <Pressable
+                  onPress={() => setBackupModalOpen(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Backup and Restore Data"
+                  className="min-h-[56px] px-4 py-3 flex-row items-center justify-between gap-3 active:bg-ledger-selected/50 dark:active:bg-ledger-selected-dark/50">
+                  <View className="flex-row items-center gap-3 flex-1 min-w-0">
+                    <View className="w-9 h-9 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center shrink-0">
+                      <AppIcon name="portability" size={18} color={theme.textSecondary} />
+                    </View>
+                    <View className="flex-1 min-w-0">
+                      <ThemedText className="text-[15px] font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+                        Backup &amp; Restore
+                      </ThemedText>
+                      <ThemedText className="text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                        Export CSV or JSON snapshots
+                      </ThemedText>
+                    </View>
+                  </View>
+                  <AppIcon name="chevronRight" size={18} color={theme.textMuted} />
+                </Pressable>
+              </View>
             </View>
 
             <MonthlyBudgetCard />
@@ -122,6 +116,11 @@ export function SettingsScreen() {
             <ChangePasswordCard />
           </ScrollView>
         </KeyboardAvoidingView>
+
+        <BackupDataModal
+          visible={backupModalOpen}
+          onClose={() => setBackupModalOpen(false)}
+        />
       </SafeAreaView>
     </View>
   );

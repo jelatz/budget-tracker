@@ -15,8 +15,8 @@ export default function Root({ children }: PropsWithChildren) {
         />
         <title>Budget Tracker</title>
         <meta name="application-name" content="Budget Tracker" />
-        <meta name="theme-color" content="#FFFFFF" />
-        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#090B10" />
+        <meta name="theme-color" content="#F7F8FA" />
+        <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0A0D12" />
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />

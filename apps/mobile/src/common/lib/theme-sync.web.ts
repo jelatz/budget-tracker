@@ -40,7 +40,7 @@ export function applyColorScheme(
   document.documentElement.style.colorScheme = resolved;
   document.documentElement.classList.toggle('dark', resolved === 'dark');
 
-  const themeColor = resolved === 'dark' ? '#090B10' : '#FFFFFF';
+  const themeColor = resolved === 'dark' ? '#0A0D12' : '#F7F8FA';
   document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
     meta.setAttribute('content', themeColor);
   });

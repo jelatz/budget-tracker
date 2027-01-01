@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { Children, useEffect, useRef, useState } from 'react';
 import {
   Tabs,
   TabList,
@@ -19,9 +19,18 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useFeedback } from '@/common/components/feedback-provider';
+import {
+  HeaderActionProvider,
+  useHeaderAction,
+} from '@/common/context/header-action-context';
 import { useAuth } from '@/features/auth/context/auth-context';
 import { shouldWarnBeforeSignOut } from '@/features/auth/lib/signout-guard';
-import { QuickAddTransactionFab } from '@/features/transactions/components/quick-add-transaction-fab';
+import { TransactionFormModal } from '@/features/transactions/components/transaction-form-modal';
+import {
+  useAccounts,
+  useAllCategories,
+} from '@/features/transactions/hooks/use-transactions';
 import {
   getSyncStatusSnapshot,
   syncNow,
@@ -32,23 +41,47 @@ import { SyncStatusBadge } from './sync-status-badge';
 import { ThemedText } from './themed-text';
 import { UnsyncedSignOutModal } from './unsynced-signout-modal';
 
+function getScreenTitle(pathname: string): string {
+  if (pathname.startsWith('/transactions')) return 'Spending';
+  if (pathname.startsWith('/debts')) return 'Debts';
+  if (pathname.startsWith('/accounts')) return 'Accounts';
+  if (pathname.startsWith('/settings')) return 'Settings';
+  return 'Home';
+}
+
 export default function AppTabs() {
+  return (
+    <HeaderActionProvider>
+      <AppTabsShell />
+    </HeaderActionProvider>
+  );
+}
+
+function AppTabsShell() {
   const { isAuthenticated, user, logout } = useAuth();
   const theme = useTheme();
+  const { showSuccess } = useFeedback();
   const pathname = usePathname();
   const isSettingsActive = pathname === '/settings';
+  const headerAction = useHeaderAction();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [signOutWarningCount, setSignOutWarningCount] = useState<number | null>(null);
   const [isSyncingSignOut, setIsSyncingSignOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const signOutInFlightRef = useRef(false);
   const pendingSignOutCheckRef = useRef(false);
 
+  const accountsQuery = useAccounts();
+  const { categories } = useAllCategories();
+  const accounts = accountsQuery.data ?? [];
+
   const isDesktop = width >= 768;
-  const topNavExtraPadding = Platform.OS === 'web' && insets.top > 0 ? 14 : 0;
+  const topNavExtraPadding = Platform.OS === 'web' && insets.top > 0 ? 12 : 0;
   const avatarInitial = (user?.name?.[0] ?? user?.email?.[0] ?? 'U').toUpperCase();
+  const screenTitle = getScreenTitle(pathname);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -57,6 +90,7 @@ export default function AppTabs() {
   useEffect(() => {
     if (!isAuthenticated) {
       setMenuOpen(false);
+      setQuickAddOpen(false);
       setSignOutWarningCount(null);
       setSignOutError(null);
       setIsSyncingSignOut(false);
@@ -156,21 +190,43 @@ export default function AppTabs() {
             paddingTop: insets.top + topNavExtraPadding,
             paddingLeft: insets.left,
             paddingRight: insets.right,
-            backgroundColor: theme.surface,
-            borderBottomColor: theme.border,
           }}
-          className="bg-ledger-surface dark:bg-ledger-surface-dark border-b border-ledger-border dark:border-ledger-border-dark z-30">
-          <View className="min-h-[56px] px-4 py-1.5 flex-row items-center justify-between gap-3">
-            <View className="flex-row items-center gap-2 flex-1 min-w-0">
-              <AppIcon name="wallet" size={20} color={theme.primary} />
+          className="bg-ledger-canvas dark:bg-ledger-canvas-dark z-30">
+          <View className="min-h-[52px] px-4 flex-row items-center justify-between gap-2">
+            <View className="flex-row items-center gap-1.5 flex-1 min-w-0">
+              {isSettingsActive ? (
+                <Pressable
+                  onPress={() => {
+                    if (router.canGoBack()) {
+                      router.back();
+                    } else {
+                      router.replace('/dashboard');
+                    }
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Go back"
+                  className="w-11 h-11 min-w-[44px] min-h-[44px] -ml-2 rounded-full items-center justify-center active:opacity-70">
+                  <AppIcon name="chevronLeft" size={22} color={theme.text} />
+                </Pressable>
+              ) : null}
               <ThemedText
-                className="text-base font-bold tracking-tight text-ledger-ink dark:text-ledger-ink-dark flex-1"
+                accessibilityRole="header"
+                className="text-[22px] leading-7 font-bold tracking-tight text-ledger-ink dark:text-ledger-ink-dark flex-1"
                 numberOfLines={1}>
-                Budget Tracker
+                {screenTitle}
               </ThemedText>
             </View>
 
-            <View className="flex-row items-center gap-2 shrink-0">
+            <View className="flex-row items-center gap-0.5 shrink-0">
+              {headerAction ? (
+                <Pressable
+                  onPress={headerAction.onPress}
+                  accessibilityRole="button"
+                  accessibilityLabel={headerAction.label}
+                  className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full items-center justify-center active:opacity-70">
+                  <AppIcon name={headerAction.icon} size={22} color={theme.text} />
+                </Pressable>
+              ) : null}
               <SyncStatusBadge iconOnly />
               <Pressable
                 onPress={() => {
@@ -181,15 +237,11 @@ export default function AppTabs() {
                   menuOpen ? 'Close navigation menu' : 'Open navigation menu'
                 }
                 accessibilityState={{ expanded: menuOpen }}
-                className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl border items-center justify-center active:opacity-75 ${
-                  menuOpen || isSettingsActive
-                    ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
-                    : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark'
-                }`}>
+                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full items-center justify-center active:opacity-70">
                 <AppIcon
                   name={menuOpen ? 'close' : 'menu'}
-                  size={20}
-                  color={menuOpen || isSettingsActive ? theme.primary : theme.text}
+                  size={21}
+                  color={menuOpen || isSettingsActive ? theme.primary : theme.textSecondary}
                 />
               </Pressable>
             </View>
@@ -224,7 +276,7 @@ export default function AppTabs() {
               pointerEvents="box-none"
               style={{
                 position: 'absolute',
-                top: insets.top + topNavExtraPadding + 62,
+                top: insets.top + topNavExtraPadding + 56,
                 right: Math.max(16, insets.right + 16),
                 left: Math.max(16, insets.left + 16),
                 alignItems: 'flex-end',
@@ -237,12 +289,12 @@ export default function AppTabs() {
                   },
                   Platform.OS === 'web'
                     ? {
-                        boxShadow: '0 10px 28px rgba(0, 0, 0, 0.14)',
+                        boxShadow: '0 10px 28px rgba(0, 0, 0, 0.12)',
                       }
                     : {
                         shadowColor: theme.text,
                         shadowOffset: { width: 0, height: 6 },
-                        shadowOpacity: 0.16,
+                        shadowOpacity: 0.14,
                         shadowRadius: 14,
                         elevation: 8,
                       },
@@ -250,8 +302,8 @@ export default function AppTabs() {
                 className="w-[224px] rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark overflow-hidden">
                 {(user?.name || user?.email) && (
                   <View className="px-3.5 py-3 border-b border-ledger-border dark:border-ledger-border-dark flex-row items-center gap-2.5">
-                    <View className="w-8 h-8 rounded-full bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-ledger-border-dark items-center justify-center shrink-0">
-                      <ThemedText className="text-xs font-bold text-brand-500 dark:text-brand-400">
+                    <View className="w-8 h-8 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center shrink-0">
+                      <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
                         {avatarInitial}
                       </ThemedText>
                     </View>
@@ -262,7 +314,7 @@ export default function AppTabs() {
                         {user?.name ?? 'Signed in'}
                       </ThemedText>
                       <ThemedText
-                        className="text-[11px] text-ledger-ink-muted dark:text-ledger-ink-dark-muted"
+                        className="text-[11px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
                         numberOfLines={1}>
                         {user?.email ?? 'User'}
                       </ThemedText>
@@ -270,7 +322,7 @@ export default function AppTabs() {
                   </View>
                 )}
 
-                <View className="p-1.5 gap-1">
+                <View className="p-1.5 gap-0.5">
                   <Pressable
                     onPress={() => {
                       setMenuOpen(false);
@@ -329,6 +381,7 @@ export default function AppTabs() {
           <NavigationTabList
             isDesktop={isDesktop}
             onRequestSignOut={() => requestSignOut(false)}
+            onPressQuickAdd={() => setQuickAddOpen(true)}
           >
             <TabTrigger name="dashboard" href="/dashboard" asChild>
               <NavTabItem
@@ -340,21 +393,21 @@ export default function AppTabs() {
             <TabTrigger name="transactions" href="/transactions" asChild>
               <NavTabItem
                 label="Spending"
-                icon="expenses"
+                icon="receipt"
                 isDesktop={isDesktop}
               />
             </TabTrigger>
             <TabTrigger name="debts" href="/debts" asChild>
               <NavTabItem
                 label="Debts"
-                icon="loan"
+                icon="creditCard"
                 isDesktop={isDesktop}
               />
             </TabTrigger>
             <TabTrigger name="accounts" href="/accounts" asChild>
               <NavTabItem
                 label="Accounts"
-                icon="accounts"
+                icon="loan"
                 isDesktop={isDesktop}
               />
             </TabTrigger>
@@ -374,7 +427,15 @@ export default function AppTabs() {
         <TabSlot style={{ flex: 1, minWidth: 0, minHeight: 0 }} />
       </Tabs>
 
-      <QuickAddTransactionFab hidden={isSettingsActive} />
+      <TransactionFormModal
+        visible={quickAddOpen}
+        editingTransaction={null}
+        accounts={accounts}
+        categories={categories}
+        onClose={() => setQuickAddOpen(false)}
+        onSaved={showSuccess}
+        onDeleted={showSuccess}
+      />
 
       <UnsyncedSignOutModal
         visible={signOutWarningCount !== null}
@@ -442,7 +503,7 @@ export function NavTabItem({
             justifyContent: 'center',
           },
         ])}
-        className={`flex-1 min-w-0 min-h-[52px] py-1.5 px-1.5 rounded-xl flex-col items-center justify-center gap-1 ${
+        className={`flex-1 min-w-0 min-h-[50px] py-1.5 px-1 rounded-xl flex-col items-center justify-center gap-0.5 ${
           focused
             ? 'bg-brand-50 dark:bg-brand-950'
             : 'active:opacity-75'
@@ -480,8 +541,8 @@ export function NavTabItem({
       ])}
       className={`w-full min-h-[44px] px-3 py-2.5 rounded-xl flex-row items-center justify-start gap-2.5 ${
         focused
-          ? 'bg-brand-50 dark:bg-brand-950 border border-brand-200/70 dark:border-ledger-border-dark'
-          : 'border border-transparent hover:bg-ledger-selected/70 dark:hover:bg-ledger-selected-dark active:opacity-75'
+          ? 'bg-brand-50 dark:bg-brand-950'
+          : 'hover:bg-ledger-subtle dark:hover:bg-ledger-subtle-dark active:opacity-75'
       }`}>
       <AppIcon name={icon} size={18} color={iconColor} />
       <ThemedText
@@ -499,6 +560,7 @@ export function NavTabItem({
 type NavigationTabListProps = TabListProps & {
   isDesktop: boolean;
   onRequestSignOut: () => void;
+  onPressQuickAdd: () => void;
 };
 
 export function NavigationTabList({
@@ -506,6 +568,7 @@ export function NavigationTabList({
   children,
   isDesktop,
   onRequestSignOut,
+  onPressQuickAdd,
   ...restProps
 }: NavigationTabListProps) {
   const { user } = useAuth();
@@ -516,6 +579,10 @@ export function NavigationTabList({
   const avatarInitial = (user?.name?.[0] ?? user?.email?.[0] ?? 'U').toUpperCase();
 
   if (!isDesktop) {
+    const items = Children.toArray(children);
+    const leftTabs = items.slice(0, 2);
+    const rightTabs = items.slice(2);
+
     return (
       <View
         {...restProps}
@@ -523,18 +590,29 @@ export function NavigationTabList({
           style,
           {
             width: '100%',
-            paddingBottom: Math.max(12, insets.bottom),
-            paddingLeft: Math.max(12, insets.left + 12),
-            paddingRight: Math.max(12, insets.right + 12),
+            paddingBottom: Math.max(10, insets.bottom),
+            paddingLeft: Math.max(8, insets.left + 8),
+            paddingRight: Math.max(8, insets.right + 8),
             paddingTop: 8,
             flexDirection: 'row',
             alignItems: 'center',
-            justifyContent: 'center',
-            gap: 6,
+            justifyContent: 'space-between',
+            gap: 4,
           },
         ])}
         className="bg-ledger-surface dark:bg-ledger-surface-dark border-t border-ledger-border dark:border-ledger-border-dark z-20">
-        {children}
+        {leftTabs}
+        <View className="px-1.5 items-center justify-center shrink-0">
+          <Pressable
+            onPress={onPressQuickAdd}
+            accessibilityRole="button"
+            accessibilityLabel="Log transaction"
+            accessibilityHint="Opens the new transaction form"
+            className="w-12 h-12 min-w-[48px] min-h-[48px] rounded-full bg-ledger-action dark:bg-ledger-action-dark items-center justify-center active:opacity-85">
+            <AppIcon name="add" size={24} color={theme.onActionPrimary} />
+          </Pressable>
+        </View>
+        {rightTabs}
       </View>
     );
   }
@@ -552,11 +630,11 @@ export function NavigationTabList({
           height: '100%',
         },
       ])}
-      className="bg-ledger-subtle dark:bg-ledger-surface-dark border-r border-ledger-border dark:border-ledger-border-dark">
+      className="bg-ledger-surface dark:bg-ledger-surface-dark border-r border-ledger-border dark:border-ledger-border-dark">
       {/* Brand Header */}
-      <View className="px-4 pt-5 pb-4 border-b border-ledger-border dark:border-ledger-border-dark flex-row items-center gap-2.5">
-        <View className="w-8 h-8 rounded-xl bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-ledger-border-dark items-center justify-center shrink-0">
-          <AppIcon name="wallet" size={16} color={theme.primary} />
+      <View className="px-4 pt-5 pb-4 flex-row items-center gap-2.5">
+        <View className="w-8 h-8 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center shrink-0">
+          <AppIcon name="wallet" size={16} color={theme.text} />
         </View>
         <View className="flex-1 min-w-0">
           <ThemedText
@@ -565,30 +643,43 @@ export function NavigationTabList({
             Budget Tracker
           </ThemedText>
           <ThemedText
-            className="text-xs text-ledger-ink-muted dark:text-ledger-ink-dark-muted"
+            className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
             numberOfLines={1}>
-            Money & Debts
+            Personal ledger
           </ThemedText>
         </View>
       </View>
 
-      {/* Navigation Links */}
-      <ScrollView
-        className="flex-1"
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={{ paddingHorizontal: 12, paddingVertical: 16, gap: 4 }}>
-        {children}
-      </ScrollView>
+      {/* Primary Log Action + Navigation Links */}
+      <View className="flex-1 px-3 gap-4">
+        <Pressable
+          onPress={onPressQuickAdd}
+          accessibilityRole="button"
+          accessibilityLabel="Log Spend"
+          className="w-full min-h-[44px] px-4 rounded-xl bg-ledger-action dark:bg-ledger-action-dark flex-row items-center justify-center gap-2 active:opacity-85">
+          <AppIcon name="add" size={18} color={theme.onActionPrimary} />
+          <ThemedText className="text-sm font-semibold text-ledger-on-action dark:text-ledger-on-action-dark">
+            Log Spend
+          </ThemedText>
+        </Pressable>
+
+        <ScrollView
+          className="flex-1"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{ gap: 4 }}>
+          {children}
+        </ScrollView>
+      </View>
 
       {/* Account & Sign Out Footer */}
-      <View className="p-3 border-t border-ledger-border dark:border-ledger-border-dark gap-2.5">
+      <View className="p-3 border-t border-ledger-border dark:border-ledger-border-dark gap-2">
         <View className="items-start">
           <SyncStatusBadge />
         </View>
 
-        <View className="px-3 py-2.5 rounded-xl bg-ledger-surface dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark flex-row items-center gap-2.5">
-          <View className="w-8 h-8 rounded-full bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-ledger-border-dark items-center justify-center shrink-0">
-            <ThemedText className="text-xs font-bold text-brand-500 dark:text-brand-400">
+        <View className="px-2.5 py-2 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark flex-row items-center gap-2.5">
+          <View className="w-8 h-8 rounded-full bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center shrink-0">
+            <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
               {avatarInitial}
             </ThemedText>
           </View>
@@ -599,7 +690,7 @@ export function NavigationTabList({
               {user?.name ?? 'Signed in'}
             </ThemedText>
             <ThemedText
-              className="text-[11px] text-ledger-ink-muted dark:text-ledger-ink-dark-muted"
+              className="text-[11px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
               numberOfLines={1}>
               {user?.email ?? 'User'}
             </ThemedText>
@@ -615,20 +706,20 @@ export function NavigationTabList({
           accessibilityRole="button"
           accessibilityLabel="Settings"
           accessibilityState={{ selected: isSettingsActive }}
-          className={`w-full min-h-[44px] px-3 py-2 rounded-xl flex-row items-center justify-center gap-2 active:opacity-75 ${
+          className={`w-full min-h-[44px] px-3 py-2 rounded-xl flex-row items-center gap-2.5 active:opacity-75 ${
             isSettingsActive
-              ? 'bg-brand-50 dark:bg-brand-950 border border-brand-500 dark:border-brand-400'
-              : 'bg-ledger-surface dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark'
+              ? 'bg-brand-50 dark:bg-brand-950'
+              : 'hover:bg-ledger-subtle dark:hover:bg-ledger-subtle-dark'
           }`}>
           <AppIcon
             name="settings"
-            size={14}
+            size={16}
             color={isSettingsActive ? theme.primary : theme.textSecondary}
           />
           <ThemedText
-            className={`text-xs font-semibold ${
+            className={`text-sm font-medium ${
               isSettingsActive
-                ? 'text-brand-500 dark:text-brand-400'
+                ? 'text-brand-500 dark:text-brand-400 font-semibold'
                 : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
             }`}>
             Settings
@@ -639,9 +730,9 @@ export function NavigationTabList({
           onPress={onRequestSignOut}
           accessibilityRole="button"
           accessibilityLabel="Sign Out"
-          className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-ledger-border dark:border-ledger-border-dark bg-ledger-surface dark:bg-ledger-subtle-dark flex-row items-center justify-center gap-2 active:opacity-75">
-          <AppIcon name="logout" size={14} color={theme.textSecondary} />
-          <ThemedText className="text-xs font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+          className="w-full min-h-[44px] px-3 py-2 rounded-xl flex-row items-center gap-2.5 hover:bg-ledger-terracotta-soft dark:hover:bg-ledger-terracotta-dark-soft active:opacity-75">
+          <AppIcon name="logout" size={16} color={theme.textSecondary} />
+          <ThemedText className="text-sm font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
             Sign Out
           </ThemedText>
         </Pressable>

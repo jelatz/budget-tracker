@@ -83,11 +83,11 @@ export function SyncStatusBadge({
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}
         accessibilityState={{ disabled: isSyncing }}
-        className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl border items-center justify-center active:opacity-75 ${containerClass}`}>
+        className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full items-center justify-center active:opacity-70">
         {isSyncing ? (
           <ActivityIndicator size="small" color={theme.info} />
         ) : (
-          <AppIcon name={iconName} size={18} color={iconColor} />
+          <AppIcon name={iconName} size={20} color={iconColor} />
         )}
       </Pressable>
     );

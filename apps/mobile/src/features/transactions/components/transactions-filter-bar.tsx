@@ -1,9 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, ScrollView, TextInput, View } from 'react-native';
 import {
   formatMinorUnits,
   formatPeriodMonthLabel,
-  getAccountTypeLabel,
   shiftPeriodMonth,
   type Account,
   type PeriodMonth,
@@ -61,15 +60,14 @@ export interface TransactionsFilterBarProps {
   onChangeSearchQuery: (next: string) => void;
   onChangeFilter: (next: FilterType) => void;
   onChangeAccountFilter: (next: string | ((prev: string) => string)) => void;
+  onResetFilters?: () => void;
 }
 
 export function TransactionsFilterBar({
-  isWide,
   isCurrentMonth,
   currentMonth,
   selectedMonth,
   selectedMonthLongLabel,
-  selectedMonthShortLabel,
   availableMonths,
   canGoNextMonth,
   summaryKpis,
@@ -86,392 +84,469 @@ export function TransactionsFilterBar({
   onChangeSearchQuery,
   onChangeFilter,
   onChangeAccountFilter,
+  onResetFilters,
 }: TransactionsFilterBarProps) {
   const theme = useTheme();
+  const [isFilterPanelOpen, setIsFilterPanelOpen] = useState(false);
+
+  const hasSearchFilter = searchQuery.trim().length > 0;
+  const hasAccountFilter = accountFilter !== 'ALL';
+  const hasCategoryFilter = categoryFilter !== 'ALL';
+  const hasSecondaryFilter = hasSearchFilter || hasAccountFilter || hasCategoryFilter;
+  const hasAnyFilter = hasSecondaryFilter || filter !== 'ALL';
+
+  const selectedCategoryName =
+    hasCategoryFilter
+      ? (categoryBreakdown.find((item) => item.categoryId === categoryFilter)?.name ??
+        'Category')
+      : '';
+
+  const formattedNetMonth =
+    summaryKpis.netMonthMinor >= 0
+      ? `+${formatMinorUnits(summaryKpis.netMonthMinor, summaryCurrency)}`
+      : formatMinorUnits(summaryKpis.netMonthMinor, summaryCurrency);
+
+  const heroSubLine = isCurrentMonth
+    ? `Today ${formatMinorUnits(summaryKpis.spentTodayMinor, summaryCurrency)} · Income ${formatMinorUnits(summaryKpis.incomeMonthMinor, summaryCurrency)}`
+    : `Net ${formattedNetMonth} · Income ${formatMinorUnits(summaryKpis.incomeMonthMinor, summaryCurrency)}`;
+
+  const handleClearAll = () => {
+    if (onResetFilters) {
+      onResetFilters();
+      return;
+    }
+    onChangeFilter('ALL');
+    onChangeAccountFilter('ALL');
+    onChangeCategoryFilter('ALL');
+    onChangeSearchQuery('');
+  };
 
   return (
-    <>
-      {/* Summary Strip: Today (or Monthly Net), Spent, Income */}
-      <View className="flex-row flex-wrap gap-3 mb-4">
-        <View
-          className={`${
-            isWide ? 'flex-1 min-w-[180px]' : 'w-[48%]'
-          } p-3.5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark`}
+    <View className="gap-4 mb-5">
+      {/* Compact Centered Month Switcher */}
+      <View className="flex-row items-center justify-center gap-2">
+        <Pressable
+          onPress={() => onChangeSelectedMonth((prev) => shiftPeriodMonth(prev, -1))}
+          accessibilityRole="button"
+          accessibilityLabel="Previous month"
+          className="w-11 h-11 rounded-full items-center justify-center active:bg-ledger-subtle dark:active:bg-ledger-subtle-dark"
         >
-          <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-            {isCurrentMonth ? 'Spent Today' : `Net (${selectedMonthShortLabel})`}
-          </ThemedText>
-          <ThemedText
-            numeric
-            style={TABULAR_NUMS_STYLE}
-            className={`text-base sm:text-lg font-extrabold mt-1 ${
-              isCurrentMonth || summaryKpis.netMonthMinor < 0
-                ? 'text-ledger-terracotta dark:text-ledger-terracotta-dark'
-                : 'text-ledger-pine dark:text-ledger-pine-dark'
-            }`}
-            numberOfLines={1}
-          >
-            {isCurrentMonth
-              ? formatMinorUnits(summaryKpis.spentTodayMinor, summaryCurrency)
-              : summaryKpis.netMonthMinor >= 0
-                ? `+${formatMinorUnits(summaryKpis.netMonthMinor, summaryCurrency)}`
-                : formatMinorUnits(summaryKpis.netMonthMinor, summaryCurrency)}
-          </ThemedText>
-        </View>
+          <AppIcon name="chevronLeft" size={18} color={theme.text} />
+        </Pressable>
 
-        <View
-          className={`${
-            isWide ? 'flex-1 min-w-[180px]' : 'w-[48%]'
-          } p-3.5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark`}
+        {isCurrentMonth ? (
+          <View className="min-h-[44px] px-3 items-center justify-center">
+            <ThemedText
+              numberOfLines={1}
+              className="text-[15px] font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+            >
+              {selectedMonthLongLabel}
+            </ThemedText>
+          </View>
+        ) : (
+          <Pressable
+            onPress={() => onChangeSelectedMonth(currentMonth)}
+            accessibilityRole="button"
+            accessibilityLabel={`Viewing ${selectedMonthLongLabel}. Tap to jump to current month.`}
+            className="min-h-[44px] px-3 rounded-full items-center justify-center active:bg-ledger-subtle dark:active:bg-ledger-subtle-dark"
+          >
+            <ThemedText
+              numberOfLines={1}
+              className="text-[15px] font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+            >
+              {selectedMonthLongLabel}
+            </ThemedText>
+            <ThemedText className="text-[11px] font-semibold text-brand-500 dark:text-brand-400">
+              Back to current
+            </ThemedText>
+          </Pressable>
+        )}
+
+        <Pressable
+          onPress={() => onChangeSelectedMonth((prev) => shiftPeriodMonth(prev, 1))}
+          disabled={!canGoNextMonth}
+          accessibilityRole="button"
+          accessibilityLabel="Next month"
+          accessibilityState={{ disabled: !canGoNextMonth }}
+          className={`w-11 h-11 rounded-full items-center justify-center ${
+            canGoNextMonth
+              ? 'active:bg-ledger-subtle dark:active:bg-ledger-subtle-dark'
+              : 'opacity-40'
+          }`}
         >
-          <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-            {isCurrentMonth ? 'Spent This Month' : `Spent (${selectedMonthShortLabel})`}
-          </ThemedText>
+          <AppIcon
+            name="chevronRight"
+            size={18}
+            color={canGoNextMonth ? theme.text : theme.textMuted}
+          />
+        </Pressable>
+      </View>
+
+      {/* Open-Canvas Spending Hero */}
+      <View className="items-center gap-1 pt-1 pb-1">
+        <View className="flex-row items-baseline justify-center gap-2">
           <ThemedText
             numeric
             style={TABULAR_NUMS_STYLE}
-            className="text-base sm:text-lg font-extrabold text-ledger-ink dark:text-ledger-ink-dark mt-1"
+            className="text-[36px] leading-[42px] font-bold tracking-tight text-ledger-ink dark:text-ledger-ink-dark"
             numberOfLines={1}
+            adjustsFontSizeToFit
           >
             {formatMinorUnits(summaryKpis.spentMonthMinor, summaryCurrency)}
           </ThemedText>
+          <ThemedText className="text-sm font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+            spent
+          </ThemedText>
         </View>
 
-        <View
-          className={`${
-            isWide ? 'flex-1 min-w-[180px]' : 'w-full'
-          } p-3.5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark`}
+        <ThemedText
+          numeric
+          style={TABULAR_NUMS_STYLE}
+          className="text-[13px] font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary text-center"
+          numberOfLines={1}
         >
-          <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-            {isCurrentMonth ? 'Income This Month' : `Income (${selectedMonthShortLabel})`}
-          </ThemedText>
-          <ThemedText
-            numeric
-            style={TABULAR_NUMS_STYLE}
-            className="text-base sm:text-lg font-extrabold text-ledger-pine dark:text-ledger-pine-dark mt-1"
-            numberOfLines={1}
-          >
-            +{formatMinorUnits(summaryKpis.incomeMonthMinor, summaryCurrency)}
-          </ThemedText>
-        </View>
-      </View>
-
-      {/* Month Filter Stepper & Quick-Jump Month Chips */}
-      <View className="p-3 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark mb-4 gap-2.5">
-        <View className="flex-row items-center justify-between gap-2">
-          <Pressable
-            onPress={() => onChangeSelectedMonth((prev) => shiftPeriodMonth(prev, -1))}
-            accessibilityRole="button"
-            accessibilityLabel="Previous month"
-            className="min-h-[44px] min-w-[44px] rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-75"
-          >
-            <AppIcon name="chevronLeft" size={18} color={theme.text} />
-          </Pressable>
-
-          {isCurrentMonth ? (
-            <View className="flex-1 min-h-[44px] px-2 items-center justify-center">
-              <View className="flex-row items-center gap-1.5">
-                <AppIcon name="calendar" size={14} color={theme.textSecondary} />
-                <ThemedText
-                  numberOfLines={1}
-                  className="text-sm font-extrabold text-ledger-ink dark:text-ledger-ink-dark"
-                >
-                  {selectedMonthLongLabel}
-                </ThemedText>
-              </View>
-              <ThemedText className="text-[11px] font-semibold text-ledger-pine dark:text-ledger-pine-dark">
-                Current Month
-              </ThemedText>
-            </View>
-          ) : (
-            <Pressable
-              onPress={() => onChangeSelectedMonth(currentMonth)}
-              accessibilityRole="button"
-              accessibilityLabel="Jump to current month"
-              className="flex-1 min-h-[44px] px-2 items-center justify-center rounded-xl active:opacity-75"
-            >
-              <View className="flex-row items-center gap-1.5">
-                <AppIcon name="calendar" size={14} color={theme.textSecondary} />
-                <ThemedText
-                  numberOfLines={1}
-                  className="text-sm font-extrabold text-ledger-ink dark:text-ledger-ink-dark"
-                >
-                  {selectedMonthLongLabel}
-                </ThemedText>
-              </View>
-              <ThemedText className="text-[11px] font-bold text-brand-500 dark:text-brand-400">
-                Tap for Current Month
-              </ThemedText>
-            </Pressable>
-          )}
-
-          <Pressable
-            onPress={() => onChangeSelectedMonth((prev) => shiftPeriodMonth(prev, 1))}
-            disabled={!canGoNextMonth}
-            accessibilityRole="button"
-            accessibilityLabel="Next month"
-            accessibilityState={{ disabled: !canGoNextMonth }}
-            className={`min-h-[44px] min-w-[44px] rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center ${
-              canGoNextMonth ? 'active:opacity-75' : 'opacity-40'
-            }`}
-          >
-            <AppIcon
-              name="chevronRight"
-              size={18}
-              color={canGoNextMonth ? theme.text : theme.textMuted}
-            />
-          </Pressable>
-        </View>
-
-        {availableMonths.length > 1 ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerClassName="py-0.5"
-          >
-            {availableMonths.map((item) => {
-              const isSelected = selectedMonth === item.periodMonth;
-              const shortLabel = formatPeriodMonthLabel(item.periodMonth, 'short');
-              return (
-                <Pressable
-                  key={item.periodMonth}
-                  onPress={() => onChangeSelectedMonth(item.periodMonth)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Show entries for ${formatPeriodMonthLabel(
-                    item.periodMonth,
-                    'long',
-                  )} (${item.count})`}
-                  accessibilityState={{ selected: isSelected }}
-                  className={`min-h-[44px] px-3.5 py-2 rounded-full border mr-2 flex-row items-center justify-center gap-1.5 active:opacity-80 ${
-                    isSelected
-                      ? 'bg-brand-500 dark:bg-brand-400 border-brand-500 dark:border-brand-400'
-                      : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark'
-                  }`}
-                >
-                  <ThemedText
-                    className={`text-xs font-bold ${
-                      isSelected
-                        ? 'text-ledger-canvas dark:text-brand-900'
-                        : 'text-ledger-ink dark:text-ledger-ink-dark'
-                    }`}
-                  >
-                    {shortLabel}
-                  </ThemedText>
-                  <ThemedText
-                    numeric
-                    style={TABULAR_NUMS_STYLE}
-                    className={`text-[11px] font-semibold ${
-                      isSelected
-                        ? 'text-ledger-canvas dark:text-brand-900 opacity-90'
-                        : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
-                    }`}
-                  >
-                    · {item.count}
-                  </ThemedText>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        ) : null}
-      </View>
-
-      {/* Interactive Category Breakdown Pills */}
-      {categoryBreakdown.length > 0 && (
-        <View className="p-4 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark mb-4 gap-2.5">
-          <View className="flex-row items-center justify-between">
-            <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-              Where Money Went ({selectedMonthShortLabel})
-            </ThemedText>
-            {categoryFilter !== 'ALL' ? (
-              <Pressable
-                onPress={() => onChangeCategoryFilter('ALL')}
-                accessibilityRole="button"
-                accessibilityLabel="Clear category filter"
-                className="min-h-[44px] px-2.5 justify-center"
-              >
-                <ThemedText className="text-xs font-bold text-brand-500 dark:text-brand-400">
-                  Show All
-                </ThemedText>
-              </Pressable>
-            ) : null}
-          </View>
-
-          <View className="flex-row flex-wrap gap-2">
-            {categoryBreakdown.map((item) => {
-              const isSelected = categoryFilter === item.categoryId;
-              return (
-                <Pressable
-                  key={item.categoryId}
-                  onPress={() =>
-                    onChangeCategoryFilter((prev) =>
-                      prev === item.categoryId ? 'ALL' : item.categoryId,
-                    )
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel={`Filter by ${item.name}`}
-                  accessibilityState={{ selected: isSelected }}
-                  className={`min-h-[44px] px-3 py-2 rounded-xl border flex-row items-center gap-2 ${
-                    isSelected
-                      ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
-                      : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-80'
-                  }`}
-                >
-                  <View
-                    className="w-2.5 h-2.5 rounded-full"
-                    style={{ backgroundColor: item.color }}
-                  />
-                  <ThemedText
-                    className={`text-xs font-semibold ${
-                      isSelected
-                        ? 'text-brand-500 dark:text-brand-400'
-                        : 'text-ledger-ink dark:text-ledger-ink-dark'
-                    }`}
-                  >
-                    {item.name}
-                  </ThemedText>
-                  <ThemedText
-                    numeric
-                    style={TABULAR_NUMS_STYLE}
-                    className="text-xs font-bold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
-                  >
-                    {formatMinorUnits(item.amountMinor, summaryCurrency)} · {item.sharePercent}%
-                  </ThemedText>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-      )}
-
-      {/* Search Bar */}
-      <View className="flex-row items-center gap-2 mb-3">
-        <TextInput
-          value={searchQuery}
-          onChangeText={onChangeSearchQuery}
-          placeholder="Search store, category, account, or note..."
-          placeholderTextColor={theme.textMuted}
-          accessibilityLabel="Search entries"
-          autoCapitalize="none"
-          autoCorrect={false}
-          className="flex-1 h-12 px-4 rounded-xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-sm"
-        />
-        {searchQuery.trim().length > 0 ? (
-          <Pressable
-            onPress={() => onChangeSearchQuery('')}
-            accessibilityRole="button"
-            accessibilityLabel="Clear search query"
-            className="min-h-[44px] px-4 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-75"
-          >
-            <ThemedText className="text-xs font-bold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-              Clear
-            </ThemedText>
-          </Pressable>
-        ) : null}
-      </View>
-
-      {/* Type Filter Pills */}
-      <View className="flex-row flex-wrap gap-2 mb-4">
-        {FILTER_OPTIONS.map((opt) => {
-          const isActive = filter === opt.key;
-          return (
-            <Pressable
-              key={opt.key}
-              onPress={() => onChangeFilter(opt.key)}
-              accessibilityRole="button"
-              accessibilityLabel={`Filter by ${opt.label}`}
-              accessibilityState={{ selected: isActive }}
-              className={`min-h-[44px] px-4 py-2 rounded-full items-center justify-center active:opacity-80 ${
-                isActive
-                  ? 'bg-brand-500 dark:bg-brand-400'
-                  : 'bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark'
-              }`}
-            >
-              <ThemedText
-                className={`text-xs font-bold ${
-                  isActive
-                    ? 'text-ledger-canvas dark:text-brand-900'
-                    : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
-                }`}
-              >
-                {opt.label}
-              </ThemedText>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      {/* Horizontal Accounts Filter Strip */}
-      <View className="mb-4">
-        <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted mb-2">
-          Filter by Account
+          {heroSubLine}
         </ThemedText>
+      </View>
+
+      {/* Compact Type Filter Row + Search Toggle */}
+      <View className="flex-row items-center gap-2">
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
-          contentContainerClassName="py-1"
+          className="flex-1"
+          contentContainerClassName="flex-row items-center gap-2 pr-1"
         >
-          {accounts.map((account) => {
-            const formatted = formatMinorUnits(
-              account.balanceMinor,
-              account.currency,
-            );
-            const isSelected = accountFilter === account.id;
+          {FILTER_OPTIONS.map((opt) => {
+            const isActive = filter === opt.key;
             return (
               <Pressable
-                key={account.id}
-                onPress={() =>
-                  onChangeAccountFilter((prev) =>
-                    prev === account.id ? 'ALL' : account.id,
-                  )
-                }
+                key={opt.key}
+                onPress={() => onChangeFilter(opt.key)}
                 accessibilityRole="button"
-                accessibilityState={{ selected: isSelected }}
-                accessibilityLabel={`Filter by ${account.name} (${getAccountTypeLabel(
-                  account.accountType,
-                )}), balance ${formatted}`}
-                className={`min-w-[155px] min-h-[44px] py-3 px-4 rounded-2xl border mr-2.5 active:opacity-80 ${
-                  isSelected
-                    ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
-                    : 'bg-ledger-surface dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark'
+                accessibilityLabel={`Filter by ${opt.label}`}
+                accessibilityState={{ selected: isActive }}
+                className={`min-h-[44px] px-4 rounded-full items-center justify-center active:opacity-80 ${
+                  isActive
+                    ? 'bg-ledger-action dark:bg-ledger-action-dark'
+                    : 'bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark'
                 }`}
               >
                 <ThemedText
-                  className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark mb-0.5"
-                  numberOfLines={1}
+                  className={`text-[13px] font-semibold ${
+                    isActive
+                      ? 'text-ledger-on-action dark:text-ledger-on-action-dark'
+                      : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
+                  }`}
                 >
-                  {account.name}
-                </ThemedText>
-                <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted mb-1">
-                  {getAccountTypeLabel(account.accountType)}
-                </ThemedText>
-                <ThemedText
-                  numeric
-                  style={TABULAR_NUMS_STYLE}
-                  className="text-base font-bold text-ledger-ink dark:text-ledger-ink-dark"
-                >
-                  {formatted}
+                  {opt.label}
                 </ThemedText>
               </Pressable>
             );
           })}
         </ScrollView>
+
+        <Pressable
+          onPress={() => setIsFilterPanelOpen((prev) => !prev)}
+          accessibilityRole="button"
+          accessibilityLabel={
+            isFilterPanelOpen ? 'Hide search and filters' : 'Show search and filters'
+          }
+          accessibilityState={{ expanded: isFilterPanelOpen }}
+          className={`w-11 h-11 rounded-full border items-center justify-center shrink-0 active:opacity-80 ${
+            isFilterPanelOpen
+              ? 'bg-ledger-action dark:bg-ledger-action-dark border-ledger-action dark:border-ledger-action-dark'
+              : 'bg-ledger-surface dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark'
+          }`}
+        >
+          <AppIcon
+            name="search"
+            size={18}
+            color={isFilterPanelOpen ? theme.onActionPrimary : theme.text}
+          />
+          {hasSecondaryFilter ? (
+            <View className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-brand-500 dark:bg-brand-400" />
+          ) : null}
+        </Pressable>
       </View>
 
-      {/* Active Account Filter Pill */}
-      {accountFilter !== 'ALL' ? (
-        <View className="flex-row items-center mb-4">
-          <Pressable
-            onPress={() => onChangeAccountFilter('ALL')}
-            accessibilityRole="button"
-            accessibilityLabel={`Clear account filter for ${selectedAccountName}`}
-            className="min-h-[44px] px-4 py-2 rounded-full bg-brand-50 dark:bg-brand-950 border border-brand-500 dark:border-brand-400 active:opacity-80 items-center justify-center"
-          >
-            <ThemedText className="text-xs font-bold text-brand-700 dark:text-brand-300">
-              Account: {selectedAccountName} · Clear
-            </ThemedText>
-          </Pressable>
+      {/* Active Secondary Filter Chips Strip (when panel is collapsed) */}
+      {!isFilterPanelOpen && hasSecondaryFilter ? (
+        <View className="flex-row flex-wrap items-center gap-2">
+          {hasSearchFilter ? (
+            <Pressable
+              onPress={() => onChangeSearchQuery('')}
+              accessibilityRole="button"
+              accessibilityLabel={`Clear search filter ${searchQuery.trim()}`}
+              className="min-h-[44px] px-3.5 rounded-full bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-brand-800 flex-row items-center gap-1.5 active:opacity-80"
+            >
+              <ThemedText
+                className="text-xs font-semibold text-brand-700 dark:text-brand-300"
+                numberOfLines={1}
+              >
+                &ldquo;{searchQuery.trim()}&rdquo;
+              </ThemedText>
+              <AppIcon name="close" size={12} color={theme.primary} />
+            </Pressable>
+          ) : null}
+
+          {hasAccountFilter ? (
+            <Pressable
+              onPress={() => onChangeAccountFilter('ALL')}
+              accessibilityRole="button"
+              accessibilityLabel={`Clear account filter ${selectedAccountName}`}
+              className="min-h-[44px] px-3.5 rounded-full bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-brand-800 flex-row items-center gap-1.5 active:opacity-80"
+            >
+              <ThemedText
+                className="text-xs font-semibold text-brand-700 dark:text-brand-300"
+                numberOfLines={1}
+              >
+                {selectedAccountName}
+              </ThemedText>
+              <AppIcon name="close" size={12} color={theme.primary} />
+            </Pressable>
+          ) : null}
+
+          {hasCategoryFilter ? (
+            <Pressable
+              onPress={() => onChangeCategoryFilter('ALL')}
+              accessibilityRole="button"
+              accessibilityLabel={`Clear category filter ${selectedCategoryName}`}
+              className="min-h-[44px] px-3.5 rounded-full bg-brand-50 dark:bg-brand-950 border border-brand-200 dark:border-brand-800 flex-row items-center gap-1.5 active:opacity-80"
+            >
+              <ThemedText
+                className="text-xs font-semibold text-brand-700 dark:text-brand-300"
+                numberOfLines={1}
+              >
+                {selectedCategoryName}
+              </ThemedText>
+              <AppIcon name="close" size={12} color={theme.primary} />
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
-    </>
+
+      {/* Collapsible Search & Filters Panel */}
+      {isFilterPanelOpen ? (
+        <View className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark p-4 gap-3.5">
+          {/* Search Input */}
+          <View className="flex-row items-center gap-2 min-h-[48px] pl-3.5 pr-1 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark">
+            <AppIcon name="search" size={16} color={theme.textSecondary} />
+            <TextInput
+              value={searchQuery}
+              onChangeText={onChangeSearchQuery}
+              placeholder="Search merchant, category, account, or note"
+              placeholderTextColor={theme.textMuted}
+              accessibilityLabel="Search entries"
+              autoCapitalize="none"
+              autoCorrect={false}
+              className="flex-1 min-h-[44px] text-base text-ledger-ink dark:text-ledger-ink-dark"
+            />
+            {hasSearchFilter ? (
+              <Pressable
+                onPress={() => onChangeSearchQuery('')}
+                accessibilityRole="button"
+                accessibilityLabel="Clear search query"
+                className="w-11 h-11 rounded-lg items-center justify-center active:opacity-70"
+              >
+                <AppIcon name="close" size={16} color={theme.textSecondary} />
+              </Pressable>
+            ) : null}
+          </View>
+
+          {/* Quick Month Jump Chips */}
+          {availableMonths.length > 1 ? (
+            <View className="gap-2">
+              <ThemedText className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                Months
+              </ThemedText>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerClassName="flex-row items-center gap-2"
+              >
+                {availableMonths.map((item) => {
+                  const isSelected = selectedMonth === item.periodMonth;
+                  const shortLabel = formatPeriodMonthLabel(item.periodMonth, 'short');
+                  return (
+                    <Pressable
+                      key={item.periodMonth}
+                      onPress={() => onChangeSelectedMonth(item.periodMonth)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Show entries for ${formatPeriodMonthLabel(
+                        item.periodMonth,
+                        'long',
+                      )} (${item.count})`}
+                      accessibilityState={{ selected: isSelected }}
+                      className={`min-h-[44px] px-3.5 rounded-full border flex-row items-center justify-center gap-1.5 active:opacity-80 ${
+                        isSelected
+                          ? 'bg-ledger-action dark:bg-ledger-action-dark border-ledger-action dark:border-ledger-action-dark'
+                          : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark'
+                      }`}
+                    >
+                      <ThemedText
+                        className={`text-[13px] font-semibold ${
+                          isSelected
+                            ? 'text-ledger-on-action dark:text-ledger-on-action-dark'
+                            : 'text-ledger-ink dark:text-ledger-ink-dark'
+                        }`}
+                      >
+                        {shortLabel}
+                      </ThemedText>
+                      <ThemedText
+                        numeric
+                        style={TABULAR_NUMS_STYLE}
+                        className={`text-xs font-medium ${
+                          isSelected
+                            ? 'text-ledger-on-action dark:text-ledger-on-action-dark opacity-80'
+                            : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
+                        }`}
+                      >
+                        {item.count}
+                      </ThemedText>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          ) : null}
+
+          {/* Account Filter Chips */}
+          {accounts.length > 0 ? (
+            <View className="gap-2">
+              <ThemedText className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                Account
+              </ThemedText>
+              <View className="flex-row flex-wrap gap-2">
+                <Pressable
+                  onPress={() => onChangeAccountFilter('ALL')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Filter by all accounts"
+                  accessibilityState={{ selected: !hasAccountFilter }}
+                  className={`min-h-[44px] px-3.5 rounded-full border items-center justify-center active:opacity-80 ${
+                    !hasAccountFilter
+                      ? 'bg-ledger-action dark:bg-ledger-action-dark border-ledger-action dark:border-ledger-action-dark'
+                      : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark'
+                  }`}
+                >
+                  <ThemedText
+                    className={`text-[13px] font-semibold ${
+                      !hasAccountFilter
+                        ? 'text-ledger-on-action dark:text-ledger-on-action-dark'
+                        : 'text-ledger-ink dark:text-ledger-ink-dark'
+                    }`}
+                  >
+                    All
+                  </ThemedText>
+                </Pressable>
+
+                {accounts.map((account) => {
+                  const isSelected = accountFilter === account.id;
+                  return (
+                    <Pressable
+                      key={account.id}
+                      onPress={() =>
+                        onChangeAccountFilter((prev) =>
+                          prev === account.id ? 'ALL' : account.id,
+                        )
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel={`Filter by account ${account.name}`}
+                      accessibilityState={{ selected: isSelected }}
+                      className={`min-h-[44px] px-3.5 rounded-full border items-center justify-center active:opacity-80 ${
+                        isSelected
+                          ? 'bg-ledger-action dark:bg-ledger-action-dark border-ledger-action dark:border-ledger-action-dark'
+                          : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark'
+                      }`}
+                    >
+                      <ThemedText
+                        numberOfLines={1}
+                        className={`text-[13px] font-semibold ${
+                          isSelected
+                            ? 'text-ledger-on-action dark:text-ledger-on-action-dark'
+                            : 'text-ledger-ink dark:text-ledger-ink-dark'
+                        }`}
+                      >
+                        {account.name}
+                      </ThemedText>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+
+          {/* Category Filter Chips */}
+          {categoryBreakdown.length > 0 ? (
+            <View className="gap-2">
+              <ThemedText className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                Category
+              </ThemedText>
+              <View className="flex-row flex-wrap gap-2">
+                {categoryBreakdown.map((item) => {
+                  const isSelected = categoryFilter === item.categoryId;
+                  return (
+                    <Pressable
+                      key={item.categoryId}
+                      onPress={() =>
+                        onChangeCategoryFilter((prev) =>
+                          prev === item.categoryId ? 'ALL' : item.categoryId,
+                        )
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel={`Filter by category ${item.name}`}
+                      accessibilityState={{ selected: isSelected }}
+                      className={`min-h-[44px] px-3.5 rounded-full border flex-row items-center gap-2 active:opacity-80 ${
+                        isSelected
+                          ? 'bg-ledger-action dark:bg-ledger-action-dark border-ledger-action dark:border-ledger-action-dark'
+                          : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark'
+                      }`}
+                    >
+                      <View
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <ThemedText
+                        className={`text-[13px] font-semibold ${
+                          isSelected
+                            ? 'text-ledger-on-action dark:text-ledger-on-action-dark'
+                            : 'text-ledger-ink dark:text-ledger-ink-dark'
+                        }`}
+                      >
+                        {item.name}
+                      </ThemedText>
+                      <ThemedText
+                        numeric
+                        style={TABULAR_NUMS_STYLE}
+                        className={`text-xs font-medium ${
+                          isSelected
+                            ? 'text-ledger-on-action dark:text-ledger-on-action-dark opacity-80'
+                            : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
+                        }`}
+                      >
+                        {item.sharePercent}%
+                      </ThemedText>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+
+          {hasAnyFilter ? (
+            <Pressable
+              onPress={handleClearAll}
+              accessibilityRole="button"
+              accessibilityLabel="Clear all filters"
+              className="min-h-[44px] rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-80"
+            >
+              <ThemedText className="text-[13px] font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+                Clear all filters
+              </ThemedText>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
   );
 }

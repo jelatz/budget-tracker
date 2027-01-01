@@ -5,47 +5,86 @@ import {
   type Account,
   type Category,
   type Transaction,
+  type TransactionType,
 } from '@repo/contracts';
 
+import { AppIcon, type AppIconName } from '@/common/components/app-icon';
 import { ThemedText } from '@/common/components/themed-text';
 import { TABULAR_NUMS_STYLE } from '@/common/constants/theme';
-import { formatTxDate } from '../lib/transactions-screen-helpers';
+import { useTheme } from '@/common/hooks/use-theme';
 
 export interface TransactionItemCardProps {
   transaction: Transaction;
   categoryLookup: ReadonlyMap<string, Category>;
   accountLookup: ReadonlyMap<string, Account>;
-  isConfirmingDelete: boolean;
-  isDeleting: boolean;
-  onEdit: () => void;
-  onRequestDelete: () => void;
-  onCancelDelete: () => void;
-  onConfirmDelete: () => void;
+  onPress?: () => void;
+  isConfirmingDelete?: boolean;
+  isDeleting?: boolean;
+  onEdit?: () => void;
+  onRequestDelete?: () => void;
+  onCancelDelete?: () => void;
+  onConfirmDelete?: () => void;
+}
+
+function resolveTransactionIcon(
+  type: TransactionType,
+  categoryName: string,
+  categoryId: string | null | undefined,
+): AppIconName {
+  if (type === 'INCOME') {
+    return 'arrowDown';
+  }
+  if (type === 'TRANSFER') {
+    return 'transfer';
+  }
+
+  const descriptor = `${categoryName} ${categoryId ?? ''}`.toLowerCase();
+  if (/loan|debt|credit|mortgage|installment/.test(descriptor)) {
+    return 'loan';
+  }
+  if (/bill|util|electric|water|internet|rent|phone|subscription|receipt/.test(descriptor)) {
+    return 'receipt';
+  }
+  if (/save|vault|invest|fund/.test(descriptor)) {
+    return 'vault';
+  }
+  if (/food|grocer|dining|coffee|eat|meal|merchant|shop/.test(descriptor)) {
+    return 'merchant';
+  }
+  return 'expenses';
 }
 
 export function TransactionItemCard({
   transaction: tx,
   categoryLookup,
   accountLookup,
-  isConfirmingDelete,
-  isDeleting,
+  onPress,
   onEdit,
-  onRequestDelete,
-  onCancelDelete,
-  onConfirmDelete,
 }: TransactionItemCardProps) {
+  const theme = useTheme();
   const fromAccount = accountLookup.get(tx.accountId);
   const toAccount = tx.toAccountId ? accountLookup.get(tx.toAccountId) : undefined;
+  const isTransfer = tx.type === 'TRANSFER';
+  const categoryName = tx.categoryId
+    ? (categoryLookup.get(tx.categoryId)?.name ?? 'Uncategorized')
+    : 'Uncategorized';
 
-  let amountPrefix = '- ';
-  let amountColorClass = 'text-ledger-terracotta dark:text-ledger-terracotta-dark';
+  const title = isTransfer
+    ? `${fromAccount?.name ?? 'Account'} → ${toAccount?.name ?? 'Account'}`
+    : tx.merchant?.trim() || categoryName;
+
+  const baseSubtitle = isTransfer ? 'Transfer' : (fromAccount?.name ?? 'Account');
+  const subtitle = tx.commitmentId ? `${baseSubtitle} · Obligation` : baseSubtitle;
+
+  let amountPrefix = '-';
+  let amountColorClass = 'text-ledger-ink dark:text-ledger-ink-dark';
 
   if (tx.type === 'INCOME') {
-    amountPrefix = '+ ';
+    amountPrefix = '+';
     amountColorClass = 'text-ledger-pine dark:text-ledger-pine-dark';
   } else if (tx.type === 'TRANSFER') {
     amountPrefix = '';
-    amountColorClass = 'text-ledger-teal dark:text-ledger-teal-dark';
+    amountColorClass = 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary';
   }
 
   const formattedAmount = `${amountPrefix}${formatMinorUnits(
@@ -53,121 +92,46 @@ export function TransactionItemCard({
     tx.currency,
   )}`;
 
-  const isTransfer = tx.type === 'TRANSFER';
-  const categoryName = tx.categoryId
-    ? (categoryLookup.get(tx.categoryId)?.name ?? 'Uncategorized')
-    : 'Uncategorized';
-
-  const title = isTransfer
-    ? `${fromAccount?.name ?? 'Account'} -> ${toAccount?.name ?? 'Account'}`
-    : tx.merchant?.trim() || categoryName;
-
-  const metadataLine = isTransfer
-    ? `Transfer · ${formatTxDate(tx.occurredAt)}`
-    : `${categoryName} · ${fromAccount?.name ?? 'Account'} · ${formatTxDate(tx.occurredAt)}`;
+  const iconName = resolveTransactionIcon(tx.type, categoryName, tx.categoryId);
+  const handlePress = onPress ?? onEdit;
 
   return (
-    <View className="flex-1 justify-between rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark p-4 gap-3">
-      <View className="gap-1.5">
-        <View className="flex-row items-start justify-between gap-2.5">
+    <Pressable
+      onPress={handlePress}
+      disabled={!handlePress}
+      accessibilityRole="button"
+      accessibilityLabel={`${title}, ${formattedAmount}, ${subtitle}`}
+      className="min-h-[60px] px-4 py-3 flex-row items-center justify-between gap-3 active:bg-ledger-selected/50 dark:active:bg-ledger-selected-dark/50"
+    >
+      <View className="flex-row items-center gap-3 flex-1 min-w-0">
+        <View className="w-10 h-10 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center shrink-0">
+          <AppIcon name={iconName} size={18} color={theme.text} />
+        </View>
+
+        <View className="flex-1 min-w-0 gap-0.5">
           <ThemedText
-            className="flex-1 min-w-0 text-sm font-bold text-ledger-ink dark:text-ledger-ink-dark"
+            className="text-[15px] font-semibold text-ledger-ink dark:text-ledger-ink-dark"
             numberOfLines={1}
           >
             {title}
           </ThemedText>
-
           <ThemedText
-            numeric
-            style={TABULAR_NUMS_STYLE}
-            className={`shrink-0 text-base font-extrabold tracking-tight ${amountColorClass}`}
+            className="text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
             numberOfLines={1}
           >
-            {formattedAmount}
+            {subtitle}
           </ThemedText>
         </View>
-
-        <ThemedText
-          numeric
-          className="text-xs font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
-          numberOfLines={2}
-        >
-          {metadataLine}
-        </ThemedText>
-
-        {tx.note ? (
-          <ThemedText
-            className="text-xs text-ledger-ink-muted dark:text-ledger-ink-dark-muted"
-            numberOfLines={2}
-          >
-            {tx.note}
-          </ThemedText>
-        ) : null}
-
-        {tx.commitmentId ? (
-          <View className="self-start mt-0.5 px-2.5 py-0.5 rounded-full bg-ledger-teal-soft dark:bg-ledger-teal-dark-soft border border-ledger-border dark:border-ledger-border-dark">
-            <ThemedText className="text-[11px] font-semibold text-ledger-teal dark:text-ledger-teal-dark">
-              Obligation Payment
-            </ThemedText>
-          </View>
-        ) : null}
       </View>
 
-      {/* Action Row: Edit & Inline Two-Step Delete */}
-      <View className="border-t border-ledger-border dark:border-ledger-border-dark pt-2.5 flex-row flex-wrap items-center justify-end gap-2">
-        <Pressable
-          onPress={onEdit}
-          disabled={isDeleting}
-          accessibilityRole="button"
-          accessibilityLabel={`Edit entry ${title}`}
-          className="min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-75"
-        >
-          <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
-            Edit
-          </ThemedText>
-        </Pressable>
-
-        {isConfirmingDelete ? (
-          <>
-            <Pressable
-              onPress={onCancelDelete}
-              disabled={isDeleting}
-              accessibilityRole="button"
-              accessibilityLabel="Cancel delete"
-              className="min-h-[44px] min-w-[44px] px-3 py-2 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-75"
-            >
-              <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
-                Cancel
-              </ThemedText>
-            </Pressable>
-
-            <Pressable
-              onPress={onConfirmDelete}
-              disabled={isDeleting}
-              accessibilityRole="button"
-              accessibilityLabel="Confirm delete"
-              className={`min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-ledger-terracotta dark:bg-ledger-terracotta-dark items-center justify-center active:opacity-85 ${
-                isDeleting ? 'opacity-60' : ''
-              }`}
-            >
-              <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-ledger-canvas-dark">
-                {isDeleting ? 'Deleting...' : 'Confirm'}
-              </ThemedText>
-            </Pressable>
-          </>
-        ) : (
-          <Pressable
-            onPress={onRequestDelete}
-            accessibilityRole="button"
-            accessibilityLabel={`Delete entry ${title}`}
-            className="min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-ledger-terracotta-soft dark:bg-ledger-terracotta-dark-soft border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-75"
-          >
-            <ThemedText className="text-xs font-bold text-ledger-terracotta dark:text-ledger-terracotta-dark">
-              Delete
-            </ThemedText>
-          </Pressable>
-        )}
-      </View>
-    </View>
+      <ThemedText
+        numeric
+        style={TABULAR_NUMS_STYLE}
+        className={`shrink-0 text-[15px] font-semibold ${amountColorClass}`}
+        numberOfLines={1}
+      >
+        {formattedAmount}
+      </ThemedText>
+    </Pressable>
   );
 }

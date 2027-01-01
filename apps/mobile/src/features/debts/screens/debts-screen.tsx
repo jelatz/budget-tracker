@@ -1,6 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -14,6 +13,9 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   DEFAULT_CURRENCY,
   formatMinorUnits,
+  getCommitmentDueStatus,
+  isCommitmentPaidOff,
+  resolveCommitmentDueDate,
   type Account,
   type Category,
   type CommitmentKind,
@@ -31,6 +33,7 @@ import {
   TABULAR_NUMS_STYLE,
   WebMaxPageWidth,
 } from '@/common/constants/theme';
+import { useRegisterHeaderAction } from '@/common/context/header-action-context';
 import { useRequireAuth } from '@/common/hooks/use-require-auth';
 import { useTheme } from '@/common/hooks/use-theme';
 import { getUserErrorMessage } from '@/common/lib/error-message';
@@ -52,25 +55,12 @@ export interface DebtsScreenProps {
   initialTab?: DebtsRouteTab;
 }
 
-type DebtSectionKey = 'CREDIT_CARDS' | 'LOANS' | 'BILLS';
-
 const TAB_OPTIONS: readonly { key: DebtsRouteTab; label: string }[] = [
   { key: 'ALL', label: 'All' },
-  { key: 'CREDIT_CARDS', label: 'Credit Cards' },
+  { key: 'CREDIT_CARDS', label: 'Cards' },
   { key: 'LOANS', label: 'Loans' },
-  { key: 'BILLS', label: 'Home & Bills' },
+  { key: 'BILLS', label: 'Bills' },
 ];
-
-function chunkIntoRows<T>(items: readonly T[], columns: number): T[][] {
-  if (columns <= 1) {
-    return items.map((item) => [item]);
-  }
-  const rows: T[][] = [];
-  for (let i = 0; i < items.length; i += columns) {
-    rows.push(items.slice(i, i + columns));
-  }
-  return rows;
-}
 
 function tokenizeSearchQuery(query: string): string[] {
   const trimmed = query.trim().toLowerCase();
@@ -135,23 +125,111 @@ function matchesCreditCardSummary(
   );
 }
 
+function sortActiveObligations(items: readonly RecurringCommitment[]): RecurringCommitment[] {
+  return [...items].sort((a, b) => {
+    const statusA = getCommitmentDueStatus(a);
+    const statusB = getCommitmentDueStatus(b);
+
+    const bucketA = statusA.isOverdue ? 0 : statusA.isPaid ? 2 : 1;
+    const bucketB = statusB.isOverdue ? 0 : statusB.isPaid ? 2 : 1;
+    if (bucketA !== bucketB) {
+      return bucketA - bucketB;
+    }
+
+    const dueA = resolveCommitmentDueDate(a);
+    const dueB = resolveCommitmentDueDate(b);
+    if (dueA !== dueB) {
+      return dueA.localeCompare(dueB);
+    }
+
+    return a.name.localeCompare(b.name);
+  });
+}
+
+function DebtsSkeleton() {
+  return (
+    <View className="gap-6" accessibilityLabel="Loading debts and bills">
+      {/* Open-canvas Hero Skeleton */}
+      <View className="gap-2.5 pt-1">
+        <View className="h-3.5 w-32 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark" />
+        <View className="h-10 w-56 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark" />
+        <View className="h-3.5 w-64 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark" />
+      </View>
+
+      {/* Filter Row Skeleton */}
+      <View className="flex-row items-center justify-between gap-2">
+        <View className="flex-row gap-2">
+          {[56, 72, 68, 56].map((w, idx) => (
+            <View
+              key={idx}
+              style={{ width: w }}
+              className="h-11 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark"
+            />
+          ))}
+        </View>
+        <View className="w-11 h-11 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark" />
+      </View>
+
+      {/* Grouped Sheet Skeleton 1 */}
+      <View className="gap-2">
+        <View className="h-3.5 w-24 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark ml-1" />
+        <View className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark overflow-hidden">
+          {[0, 1].map((idx) => (
+            <View key={idx}>
+              {idx > 0 ? (
+                <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark ml-4" />
+              ) : null}
+              <View className="px-4 py-4 gap-2.5">
+                <View className="flex-row items-center justify-between gap-3">
+                  <View className="gap-1.5 flex-1">
+                    <View className="h-4 w-36 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark" />
+                    <View className="h-3 w-44 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark" />
+                  </View>
+                  <View className="h-4 w-20 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark" />
+                </View>
+                <View className="h-1 w-full rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark" />
+              </View>
+            </View>
+          ))}
+        </View>
+      </View>
+
+      {/* Grouped Sheet Skeleton 2 */}
+      <View className="gap-2">
+        <View className="h-3.5 w-28 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark ml-1" />
+        <View className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark overflow-hidden">
+          {[0, 1, 2].map((idx) => (
+            <View key={idx}>
+              {idx > 0 ? (
+                <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark ml-4" />
+              ) : null}
+              <View className="px-4 py-4 flex-row items-center justify-between gap-3">
+                <View className="gap-1.5 flex-1">
+                  <View className="h-4 w-40 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark" />
+                  <View className="h-3 w-32 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark" />
+                </View>
+                <View className="h-4 w-20 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark" />
+              </View>
+            </View>
+          ))}
+        </View>
+      </View>
+    </View>
+  );
+}
+
 export function DebtsScreen({ initialTab = 'ALL' }: DebtsScreenProps = {}) {
   const { isAuthenticated } = useRequireAuth();
   const theme = useTheme();
   const { showSuccess, showError } = useFeedback();
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
-  const isWide = windowWidth >= 768;
+  const isDesktop = windowWidth >= 768;
 
   const [activeTab, setActiveTab] = useState<DebtsRouteTab>(initialTab);
   const [searchQuery, setSearchQuery] = useState('');
-  const [collapsedSections, setCollapsedSections] = useState<
-    Record<DebtSectionKey, boolean>
-  >({
-    CREDIT_CARDS: false,
-    LOANS: false,
-    BILLS: false,
-  });
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [showPaidOff, setShowPaidOff] = useState(false);
   const [formVisible, setFormVisible] = useState(false);
   const [editingCommitment, setEditingCommitment] =
     useState<RecurringCommitment | null>(null);
@@ -179,6 +257,32 @@ export function DebtsScreen({ initialTab = 'ALL' }: DebtsScreenProps = {}) {
     setActiveTab(initialTab);
   }, [initialTab]);
 
+  const handleOpenAdd = useCallback(
+    (kind: CommitmentKind = 'BILL', presetAccountId?: string) => {
+      setEditingCommitment(null);
+      setFormInitialKind(kind);
+      setFormInitialAccountId(presetAccountId);
+      setFormVisible(true);
+    },
+    [],
+  );
+
+  const handleOpenDefaultAdd = useCallback(() => {
+    handleOpenAdd(
+      activeTab === 'CREDIT_CARDS'
+        ? 'CREDIT_CARD_INSTALLMENT'
+        : activeTab === 'LOANS'
+          ? 'LOAN'
+          : 'BILL',
+    );
+  }, [activeTab, handleOpenAdd]);
+
+  useRegisterHeaderAction(
+    'add',
+    'Add Debt or Bill',
+    isDesktop ? null : handleOpenDefaultAdd,
+  );
+
   const accountLookup = useMemo(
     () => new Map(accounts.map((a) => [a.id, a])),
     [accounts],
@@ -192,6 +296,7 @@ export function DebtsScreen({ initialTab = 'ALL' }: DebtsScreenProps = {}) {
     [searchQuery],
   );
   const hasSearchQuery = searchTokens.length > 0;
+  const isSearchVisible = searchOpen || searchQuery.length > 0;
 
   const filteredCreditCards = useMemo(
     () =>
@@ -221,19 +326,21 @@ export function DebtsScreen({ initialTab = 'ALL' }: DebtsScreenProps = {}) {
     [overview.bills, hasSearchQuery, searchTokens, accountLookup, categoryLookup],
   );
 
-  const debtGridColumns = isWide ? 2 : 1;
-  const creditCardRows = useMemo(
-    () => chunkIntoRows(filteredCreditCards, debtGridColumns),
-    [filteredCreditCards, debtGridColumns],
-  );
-  const loanRows = useMemo(
-    () => chunkIntoRows(filteredLoans, debtGridColumns),
-    [filteredLoans, debtGridColumns],
-  );
-  const billRows = useMemo(
-    () => chunkIntoRows(filteredBills, debtGridColumns),
-    [filteredBills, debtGridColumns],
-  );
+  const obligationItems = useMemo(() => {
+    const source =
+      activeTab === 'LOANS'
+        ? filteredLoans
+        : activeTab === 'BILLS'
+          ? filteredBills
+          : [...filteredLoans, ...filteredBills];
+    const active = sortActiveObligations(
+      source.filter((item) => !isCommitmentPaidOff(item)),
+    );
+    const paidOff = source
+      .filter((item) => isCommitmentPaidOff(item))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { active, paidOff, total: source.length };
+  }, [activeTab, filteredLoans, filteredBills]);
 
   if (!isAuthenticated) {
     return null;
@@ -242,16 +349,6 @@ export function DebtsScreen({ initialTab = 'ALL' }: DebtsScreenProps = {}) {
   const liquidAccounts = accounts.filter((a) => a.accountType !== 'CREDIT_CARD');
   const currency = accounts[0]?.currency ?? DEFAULT_CURRENCY;
   const scrollBottomPadding = Math.max(40, BottomTabInset + insets.bottom + 28);
-
-  const handleOpenAdd = (
-    kind: CommitmentKind = 'BILL',
-    presetAccountId?: string,
-  ) => {
-    setEditingCommitment(null);
-    setFormInitialKind(kind);
-    setFormInitialAccountId(presetAccountId);
-    setFormVisible(true);
-  };
 
   const handleDeleteObligation = async (id: string) => {
     try {
@@ -280,49 +377,79 @@ export function DebtsScreen({ initialTab = 'ALL' }: DebtsScreenProps = {}) {
     }
   };
 
-  const toggleSection = (section: DebtSectionKey) => {
-    setCollapsedSections((prev) => ({
-      ...prev,
-      [section]: !prev[section],
-    }));
-  };
-
-  const handleSelectTab = (tab: DebtsRouteTab) => {
-    setActiveTab(tab);
-    if (tab !== 'ALL') {
-      setCollapsedSections((prev) =>
-        prev[tab] ? { ...prev, [tab]: false } : prev,
-      );
+  const handleToggleSearch = () => {
+    if (isSearchVisible && searchQuery.length > 0) {
+      setSearchQuery('');
+      setSearchOpen(false);
+    } else {
+      setSearchOpen((prev) => !prev);
     }
   };
 
-  const handleSearchChange = (nextQuery: string) => {
-    if (searchQuery.trim().length === 0 && nextQuery.trim().length > 0) {
-      setCollapsedSections({
-        CREDIT_CARDS: false,
-        LOANS: false,
-        BILLS: false,
-      });
+  const handleClearFilters = () => {
+    setSearchQuery('');
+    setSearchOpen(false);
+    if (activeTab !== 'ALL') {
+      setActiveTab('ALL');
     }
-    setSearchQuery(nextQuery);
   };
 
-  const showCards = activeTab === 'ALL' || activeTab === 'CREDIT_CARDS';
-  const showLoans = activeTab === 'ALL' || activeTab === 'LOANS';
-  const showBills = activeTab === 'ALL' || activeTab === 'BILLS';
+  const showCardsTab = activeTab === 'ALL' || activeTab === 'CREDIT_CARDS';
+  const showObligationsTab =
+    activeTab === 'ALL' || activeTab === 'LOANS' || activeTab === 'BILLS';
 
   const totalAllTabMatches =
     filteredCreditCards.length + filteredLoans.length + filteredBills.length;
   const visibleMatchCount =
-    (showCards ? filteredCreditCards.length : 0) +
-    (showLoans ? filteredLoans.length : 0) +
-    (showBills ? filteredBills.length : 0);
+    (showCardsTab ? filteredCreditCards.length : 0) +
+    (showObligationsTab ? obligationItems.total : 0);
+
   const renderCardsSection =
-    showCards && (!hasSearchQuery || filteredCreditCards.length > 0);
-  const renderLoansSection =
-    showLoans && (!hasSearchQuery || filteredLoans.length > 0);
-  const renderBillsSection =
-    showBills && (!hasSearchQuery || filteredBills.length > 0);
+    showCardsTab && (!hasSearchQuery || filteredCreditCards.length > 0);
+  const renderObligationsSection =
+    showObligationsTab && (!hasSearchQuery || obligationItems.total > 0);
+
+  const isPaidOffExpanded =
+    showPaidOff || (hasSearchQuery && obligationItems.paidOff.length > 0);
+
+  const obligationSectionTitle =
+    activeTab === 'LOANS'
+      ? 'Loans'
+      : activeTab === 'BILLS'
+        ? 'Home & Bills'
+        : 'Loans & Bills';
+
+  const obligationAddKind: CommitmentKind =
+    activeTab === 'LOANS' ? 'LOAN' : 'BILL';
+  const obligationAddLabel =
+    activeTab === 'LOANS'
+      ? '+ Add Loan'
+      : activeTab === 'BILLS'
+        ? '+ Add Bill'
+        : '+ Add';
+
+  const renderObligationRow = (item: RecurringCommitment) => (
+    <ObligationCard
+      commitment={item}
+      account={accountLookup.get(item.accountId)}
+      nextPaydayDate={nextPaydayDate}
+      isDeleting={deleteMutation.isPending}
+      isUnpaying={unpayMutation.isPending}
+      onPay={() => setPayingModalState({ commitment: item, mode: 'pay' })}
+      onAdvancePay={() =>
+        setPayingModalState({ commitment: item, mode: 'advance' })
+      }
+      onCashAdvance={
+        item.kind === 'BILL' ? () => setAdvancingCommitment(item) : undefined
+      }
+      onUnpay={() => handleUnpayObligation(item)}
+      onEdit={() => {
+        setEditingCommitment(item);
+        setFormVisible(true);
+      }}
+      onDelete={() => handleDeleteObligation(item.id)}
+    />
+  );
 
   return (
     <ThemedView className="flex-1 bg-ledger-canvas dark:bg-ledger-canvas-dark">
@@ -331,579 +458,415 @@ export function DebtsScreen({ initialTab = 'ALL' }: DebtsScreenProps = {}) {
           className="flex-1"
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
-        <ScrollView
-          className="flex-1"
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={{
-            width: '100%',
-            paddingHorizontal: 16,
-            paddingTop: 16,
-            paddingBottom: scrollBottomPadding,
-            ...(Platform.OS === 'web'
-              ? { maxWidth: WebMaxPageWidth, alignSelf: 'center' as const }
-              : {}),
-          }}
-        >
-          {/* Header */}
-          <View className="flex-row flex-wrap items-center justify-between gap-3 mb-4">
-            <View className="flex-1 min-w-[180px]">
-              <ThemedText
-                accessibilityRole="header"
-                className="text-2xl font-extrabold tracking-tight text-ledger-ink dark:text-ledger-ink-dark"
-              >
-                Debts &amp; Bills
-              </ThemedText>
-              <ThemedText className="text-sm font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary mt-0.5">
-                Credit cards, paydown plans, loans, and home bills
-              </ThemedText>
-            </View>
-
-            <Pressable
-              onPress={() =>
-                handleOpenAdd(
-                  activeTab === 'CREDIT_CARDS'
-                    ? 'CREDIT_CARD_INSTALLMENT'
-                    : activeTab === 'LOANS'
-                      ? 'LOAN'
-                      : 'BILL',
-                )
-              }
-              accessibilityRole="button"
-              accessibilityLabel="Add Debt or Bill"
-              className="min-h-[44px] bg-brand-500 dark:bg-brand-400 active:opacity-90 px-4 py-2.5 rounded-full flex-row items-center gap-1.5"
-            >
-              <AppIcon name="add" size={16} color={theme.onPrimary} />
-              <ThemedText className="text-ledger-canvas dark:text-brand-900 font-bold text-xs sm:text-sm">
-                Add Obligation
-              </ThemedText>
-            </Pressable>
-          </View>
-
-          {/* 3-Card Summary Strip */}
-          <View className="flex-row flex-wrap gap-3 mb-4">
-            <View
-              className={`${
-                isWide ? 'flex-1 min-w-[180px]' : 'w-[48%]'
-              } p-3.5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark`}
-            >
-              <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                Due Before Payday
-              </ThemedText>
-              <ThemedText
-                numeric
-                style={TABULAR_NUMS_STYLE}
-                className="text-base sm:text-lg font-extrabold text-ledger-ochre dark:text-ledger-ochre-dark mt-1"
-              >
-                {formatMinorUnits(overview.dueBeforeNextPaydayMinor, currency)}
-              </ThemedText>
-            </View>
-
-            <View
-              className={`${
-                isWide ? 'flex-1 min-w-[180px]' : 'w-[48%]'
-              } p-3.5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark`}
-            >
-              <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                Card Bills Due
-              </ThemedText>
-              <ThemedText
-                numeric
-                style={TABULAR_NUMS_STYLE}
-                className="text-base sm:text-lg font-extrabold text-ledger-terracotta dark:text-ledger-terracotta-dark mt-1"
-              >
-                {formatMinorUnits(overview.totalCreditCardUpcomingBillMinor, currency)}
-              </ThemedText>
-            </View>
-
-            <View
-              className={`${
-                isWide ? 'flex-1 min-w-[180px]' : 'w-full'
-              } p-3.5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark`}
-            >
-              <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                Total Remaining Debt
-              </ThemedText>
-              <ThemedText
-                numeric
-                style={TABULAR_NUMS_STYLE}
-                className="text-base sm:text-lg font-extrabold text-ledger-ink dark:text-ledger-ink-dark mt-1"
-              >
-                {formatMinorUnits(overview.totalDebtRemainingMinor, currency)}
-              </ThemedText>
-            </View>
-          </View>
-
-          {/* Search Bar */}
-          <View className="flex-row items-center gap-2 mb-3">
-            <View className="flex-1 flex-row items-center h-12 px-3.5 gap-2 rounded-xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark">
-              <AppIcon name="search" size={16} color={theme.textMuted} />
-              <TextInput
-                value={searchQuery}
-                onChangeText={handleSearchChange}
-                placeholder="Search card, installment, loan, bill, or account..."
-                placeholderTextColor={theme.textMuted}
-                accessibilityLabel="Search debts and bills"
-                returnKeyType="search"
-                autoCapitalize="none"
-                autoCorrect={false}
-                className="flex-1 h-full text-ledger-ink dark:text-ledger-ink-dark text-sm"
-              />
-            </View>
-            {searchQuery.length > 0 ? (
-              <Pressable
-                onPress={() => setSearchQuery('')}
-                accessibilityRole="button"
-                accessibilityLabel="Clear search query"
-                className="min-h-[44px] min-w-[44px] px-4 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-75"
-              >
-                <ThemedText className="text-xs font-bold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-                  Clear
-                </ThemedText>
-              </Pressable>
-            ) : null}
-          </View>
-
-          {/* Filter Tabs */}
-          <View
-            accessibilityRole="tablist"
-            className="flex-row p-1 rounded-2xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark mb-5"
+          <ScrollView
+            className="flex-1"
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{
+              width: '100%',
+              paddingHorizontal: 16,
+              paddingTop: isDesktop ? 24 : 12,
+              paddingBottom: scrollBottomPadding,
+              ...(Platform.OS === 'web'
+                ? { maxWidth: WebMaxPageWidth, alignSelf: 'center' as const }
+                : {}),
+            }}
           >
-            {TAB_OPTIONS.map((tab) => {
-              const isSelected = activeTab === tab.key;
-              return (
-                <Pressable
-                  key={tab.key}
-                  onPress={() => handleSelectTab(tab.key)}
-                  accessibilityRole="tab"
-                  accessibilityLabel={tab.label}
-                  accessibilityState={{ selected: isSelected }}
-                  className={`flex-1 min-h-[44px] px-2 py-2 rounded-xl items-center justify-center ${
-                    isSelected
-                      ? 'bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark'
-                      : 'active:opacity-75'
-                  }`}
+            {/* Desktop-only compact header (mobile top bar already shows title + registered add icon) */}
+            {isDesktop ? (
+              <View className="flex-row items-center justify-between gap-4 mb-5">
+                <ThemedText
+                  accessibilityRole="header"
+                  className="text-2xl font-bold tracking-tight text-ledger-ink dark:text-ledger-ink-dark"
                 >
-                  <ThemedText
-                    numberOfLines={1}
-                    className={`text-xs font-bold ${
-                      isSelected
-                        ? 'text-ledger-ink dark:text-ledger-ink-dark'
-                        : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
-                    }`}
-                  >
-                    {tab.label}
-                  </ThemedText>
-                </Pressable>
-              );
-            })}
-          </View>
+                  Debts
+                </ThemedText>
 
-          {isLoading ? (
-            <View className="p-8 items-center justify-center gap-3 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark">
-              <ActivityIndicator size="large" color={theme.primary} />
-              <ThemedText className="text-sm font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-                Loading debts and monthly obligations...
-              </ThemedText>
-            </View>
-          ) : isError ? (
-            <View className="p-6 rounded-2xl bg-ledger-terracotta-soft dark:bg-ledger-terracotta-dark-soft border border-ledger-border dark:border-ledger-border-dark items-center gap-3">
-              <AppIcon name="warning" size={24} color={theme.negative} />
-              <ThemedText
-                accessibilityRole="alert"
-                className="text-sm font-semibold text-ledger-terracotta dark:text-ledger-terracotta-dark text-center"
-              >
-                Unable to load debts right now.
-              </ThemedText>
-              <Pressable
-                onPress={() => {
-                  void refetch();
-                }}
-                accessibilityRole="button"
-                accessibilityLabel="Retry loading debts"
-                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-ledger-terracotta dark:bg-ledger-terracotta-dark items-center justify-center"
-              >
-                <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-ledger-canvas-dark">
-                  Retry
-                </ThemedText>
-              </Pressable>
-            </View>
-          ) : hasSearchQuery && visibleMatchCount === 0 ? (
-            <View className="p-6 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark items-center gap-3">
-              <AppIcon name="search" size={26} color={theme.textMuted} />
-              <ThemedText className="text-base font-bold text-ledger-ink dark:text-ledger-ink-dark text-center">
-                No Matching Debts or Bills
-              </ThemedText>
-              <ThemedText className="text-xs sm:text-sm font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary text-center max-w-[320px]">
-                No debts or bills match &ldquo;{searchQuery.trim()}&rdquo;
-                {activeTab !== 'ALL'
-                  ? ` in ${TAB_OPTIONS.find((t) => t.key === activeTab)?.label ?? 'this tab'}`
-                  : ''}
-                .
-              </ThemedText>
-              <View className="flex-row flex-wrap justify-center gap-2 mt-1">
                 <Pressable
-                  onPress={() => setSearchQuery('')}
+                  onPress={handleOpenDefaultAdd}
                   accessibilityRole="button"
-                  accessibilityLabel="Clear search query"
-                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-75"
+                  accessibilityLabel="Add Obligation"
+                  className="min-h-[44px] px-4 rounded-full bg-ledger-action dark:bg-ledger-action-dark active:opacity-90 flex-row items-center gap-1.5"
                 >
-                  <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
-                    Clear Search
+                  <AppIcon name="add" size={16} color={theme.onActionPrimary} />
+                  <ThemedText className="text-[13px] font-semibold text-ledger-on-action dark:text-ledger-on-action-dark">
+                    Add Obligation
                   </ThemedText>
                 </Pressable>
-                {activeTab !== 'ALL' && totalAllTabMatches > 0 ? (
-                  <Pressable
-                    onPress={() => setActiveTab('ALL')}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Show ${totalAllTabMatches} matches in All Tabs`}
-                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-brand-500 dark:bg-brand-400 items-center justify-center active:opacity-90"
-                  >
-                    <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-brand-900">
-                      Show {totalAllTabMatches} in All Tabs
-                    </ThemedText>
-                  </Pressable>
-                ) : null}
               </View>
-            </View>
-          ) : (
-            <View className="gap-8">
-              {hasSearchQuery ? (
-                <ThemedText className="text-xs font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary -mb-4">
-                  Showing {visibleMatchCount}{' '}
-                  {visibleMatchCount === 1 ? 'match' : 'matches'}
+            ) : null}
+
+            {isLoading ? (
+              <DebtsSkeleton />
+            ) : isError ? (
+              <View className="p-6 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark items-center gap-3 mt-2">
+                <AppIcon name="warning" size={24} color={theme.negative} />
+                <ThemedText
+                  accessibilityRole="alert"
+                  className="text-[14px] font-semibold text-ledger-terracotta dark:text-ledger-terracotta-dark text-center"
+                >
+                  Unable to load debts right now.
                 </ThemedText>
-              ) : null}
-              {/* Credit Cards Section */}
-              {renderCardsSection ? (
-                <View className="gap-3.5">
-                  <View className="flex-row items-center justify-between gap-3 pb-2.5 border-b border-ledger-border-strong dark:border-ledger-border-strong-dark">
+                <Pressable
+                  onPress={() => {
+                    void refetch();
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry loading debts"
+                  className="min-h-[44px] px-5 rounded-full bg-ledger-action dark:bg-ledger-action-dark items-center justify-center active:opacity-90"
+                >
+                  <ThemedText className="text-[13px] font-semibold text-ledger-on-action dark:text-ledger-on-action-dark">
+                    Retry
+                  </ThemedText>
+                </Pressable>
+              </View>
+            ) : (
+              <View className="gap-5">
+                {/* Open-Canvas Hero */}
+                <View className="gap-1 pt-1">
+                  <ThemedText className="text-[13px] font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                    Total remaining debt
+                  </ThemedText>
+                  <ThemedText
+                    numeric
+                    style={TABULAR_NUMS_STYLE}
+                    className="text-[36px] leading-[42px] font-bold tracking-tight text-ledger-ink dark:text-ledger-ink-dark"
+                  >
+                    {formatMinorUnits(overview.totalDebtRemainingMinor, currency)}
+                  </ThemedText>
+                  <ThemedText
+                    numeric
+                    style={TABULAR_NUMS_STYLE}
+                    className="text-[13px] leading-[18px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary mt-0.5"
+                  >
+                    {formatMinorUnits(overview.dueBeforeNextPaydayMinor, currency)} due before payday ·{' '}
+                    {formatMinorUnits(overview.totalCreditCardUpcomingBillMinor, currency)} card bills
+                  </ThemedText>
+                </View>
+
+                {/* Filter Pills + Collapsible Search Toggle */}
+                <View className="gap-3">
+                  <View className="flex-row items-center justify-between gap-2">
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      accessibilityRole="tablist"
+                      contentContainerStyle={{ gap: 8, paddingRight: 4 }}
+                      className="flex-1"
+                    >
+                      {TAB_OPTIONS.map((tab) => {
+                        const isSelected = activeTab === tab.key;
+                        return (
+                          <Pressable
+                            key={tab.key}
+                            onPress={() => setActiveTab(tab.key)}
+                            accessibilityRole="tab"
+                            accessibilityLabel={tab.label}
+                            accessibilityState={{ selected: isSelected }}
+                            className={`min-h-[44px] px-4 rounded-full items-center justify-center ${
+                              isSelected
+                                ? 'bg-ledger-action dark:bg-ledger-action-dark'
+                                : 'bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark active:bg-ledger-subtle dark:active:bg-ledger-subtle-dark'
+                            }`}
+                          >
+                            <ThemedText
+                              numberOfLines={1}
+                              className={`text-[13px] ${
+                                isSelected
+                                  ? 'font-semibold text-ledger-on-action dark:text-ledger-on-action-dark'
+                                  : 'font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
+                              }`}
+                            >
+                              {tab.label}
+                            </ThemedText>
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+
                     <Pressable
-                      onPress={() => toggleSection('CREDIT_CARDS')}
+                      onPress={handleToggleSearch}
                       accessibilityRole="button"
-                      accessibilityLabel={`${
-                        collapsedSections.CREDIT_CARDS ? 'Expand' : 'Collapse'
-                      } Credit Cards section`}
-                      accessibilityState={{ expanded: !collapsedSections.CREDIT_CARDS }}
-                      className="flex-1 min-w-0 min-h-[44px] flex-row items-center gap-2 active:opacity-75"
+                      accessibilityLabel={
+                        isSearchVisible ? 'Close search' : 'Search debts and bills'
+                      }
+                      accessibilityState={{ expanded: isSearchVisible }}
+                      className={`w-11 h-11 rounded-full items-center justify-center border shrink-0 ${
+                        isSearchVisible
+                          ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
+                          : 'bg-ledger-surface dark:bg-ledger-surface-dark border-ledger-border dark:border-ledger-border-dark active:bg-ledger-subtle dark:active:bg-ledger-subtle-dark'
+                      }`}
                     >
                       <AppIcon
-                        name={
-                          collapsedSections.CREDIT_CARDS
-                            ? 'chevronRight'
-                            : 'chevronDown'
-                        }
-                        size={16}
-                        color={theme.textSecondary}
+                        name={isSearchVisible ? 'close' : 'search'}
+                        size={18}
+                        color={isSearchVisible ? theme.primary : theme.textSecondary}
                       />
-                      <AppIcon name="creditCard" size={18} color={theme.primary} />
-                      <ThemedText
-                        accessibilityRole="header"
-                        className="text-base sm:text-lg font-extrabold tracking-tight text-ledger-ink dark:text-ledger-ink-dark flex-shrink"
-                      >
-                        Credit Cards
-                      </ThemedText>
                     </Pressable>
-                    <View className="shrink-0 px-2.5 py-1 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark">
-                      <ThemedText
-                        numeric
-                        className="text-xs font-bold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
-                      >
-                        {filteredCreditCards.length}{' '}
-                        {filteredCreditCards.length === 1 ? 'card' : 'cards'}
-                      </ThemedText>
-                    </View>
                   </View>
 
-                  {!collapsedSections.CREDIT_CARDS ? (
-                    filteredCreditCards.length === 0 ? (
-                    <View className="p-5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark items-center gap-2.5">
-                      <AppIcon name="creditCard" size={24} color={theme.textMuted} />
-                      <ThemedText className="text-sm font-bold text-ledger-ink dark:text-ledger-ink-dark text-center">
-                        No Credit Cards Added Yet
-                      </ThemedText>
-                      <ThemedText className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary text-center max-w-[300px]">
-                        Add a Credit Card account in the Accounts tab to combine daily
-                        swipes and monthly installments into one clear bill.
-                      </ThemedText>
+                  {/* Collapsible Search Input */}
+                  {isSearchVisible ? (
+                    <View className="flex-row items-center gap-2">
+                      <View className="flex-1 flex-row items-center min-h-[48px] px-3.5 gap-2 rounded-xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark">
+                        <AppIcon name="search" size={16} color={theme.textSecondary} />
+                        <TextInput
+                          value={searchQuery}
+                          onChangeText={setSearchQuery}
+                          placeholder="Search card, loan, bill, or account..."
+                          placeholderTextColor={theme.textMuted}
+                          accessibilityLabel="Search debts and bills"
+                          returnKeyType="search"
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          autoFocus={searchOpen && searchQuery.length === 0}
+                          className="flex-1 min-h-[44px] text-ledger-ink dark:text-ledger-ink-dark text-base"
+                        />
+                      </View>
+                      {searchQuery.length > 0 ? (
+                        <Pressable
+                          onPress={() => setSearchQuery('')}
+                          accessibilityRole="button"
+                          accessibilityLabel="Clear search query"
+                          className="min-h-[44px] min-w-[44px] px-3.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center active:opacity-75"
+                        >
+                          <ThemedText className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
+                            Clear
+                          </ThemedText>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+
+                {/* Filtered No-Results State */}
+                {hasSearchQuery && visibleMatchCount === 0 ? (
+                  <View className="p-6 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark items-center gap-3">
+                    <AppIcon name="search" size={24} color={theme.textMuted} />
+                    <ThemedText className="text-[15px] font-semibold text-ledger-ink dark:text-ledger-ink-dark text-center">
+                      No matching debts or bills
+                    </ThemedText>
+                    <ThemedText className="text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary text-center max-w-[300px]">
+                      Nothing matches &ldquo;{searchQuery.trim()}&rdquo;
+                      {activeTab !== 'ALL'
+                        ? ` in ${TAB_OPTIONS.find((t) => t.key === activeTab)?.label ?? 'this tab'}`
+                        : ''}
+                      .
+                    </ThemedText>
+                    <View className="flex-row flex-wrap justify-center gap-2 pt-1">
                       <Pressable
-                        onPress={() => router.push('/accounts')}
+                        onPress={handleClearFilters}
                         accessibilityRole="button"
-                        accessibilityLabel="Go to Accounts to add a credit card"
-                        className="min-h-[44px] px-4 py-2 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark justify-center mt-1"
+                        accessibilityLabel="Clear filters"
+                        className="min-h-[44px] px-4 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center active:opacity-75"
                       >
-                        <ThemedText className="text-xs font-bold text-ledger-ink dark:text-ledger-ink-dark">
-                          Manage Accounts
+                        <ThemedText className="text-[13px] font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+                          Clear filters
                         </ThemedText>
                       </Pressable>
-                    </View>
-                  ) : (
-                    <View className="gap-3">
-                      {creditCardRows.map((row, rowIndex) => (
-                        <View
-                          key={`card-row-${rowIndex}`}
-                          className="flex-row items-stretch gap-3"
+                      {activeTab !== 'ALL' && totalAllTabMatches > 0 ? (
+                        <Pressable
+                          onPress={() => setActiveTab('ALL')}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Show ${totalAllTabMatches} matches in All`}
+                          className="min-h-[44px] px-4 rounded-full bg-ledger-action dark:bg-ledger-action-dark items-center justify-center active:opacity-90"
                         >
-                          {row.map((summary) => (
-                            <View key={summary.account.id} className="flex-1 min-w-0">
-                              <CreditCardDebtCard
-                                summary={summary}
-                                liquidAccounts={liquidAccounts}
-                                isUnpaying={unpayMutation.isPending}
-                                isUnpayingBill={unpayCardMutation.isPending}
-                                onAddInstallment={(cardId) =>
-                                  handleOpenAdd('CREDIT_CARD_INSTALLMENT', cardId)
-                                }
-                                onPayInstallment={(inst, mode) =>
-                                  setPayingModalState({ commitment: inst, mode })
-                                }
-                                onEditInstallment={(inst) => {
-                                  setEditingCommitment(inst);
-                                  setFormVisible(true);
-                                }}
-                                onDeleteInstallment={handleDeleteObligation}
-                                onUnpayInstallment={handleUnpayObligation}
-                                onUnpayBill={handleUnpayCardBill}
-                                onBillPaid={showSuccess}
-                              />
-                            </View>
-                          ))}
-                          {Array.from({ length: debtGridColumns - row.length }).map(
-                            (_, spacerIndex) => (
-                              <View
-                                key={`card-spacer-${rowIndex}-${spacerIndex}`}
-                                className="flex-1 min-w-0"
-                              />
-                            ),
-                          )}
-                        </View>
-                      ))}
+                          <ThemedText className="text-[13px] font-semibold text-ledger-on-action dark:text-ledger-on-action-dark">
+                            Show {totalAllTabMatches} in All
+                          </ThemedText>
+                        </Pressable>
+                      ) : null}
                     </View>
-                  )
-                  ) : null}
-                </View>
-              ) : null}
-
-              {/* Loans Section */}
-              {renderLoansSection ? (
-                <View className="gap-3.5">
-                  <View className="flex-row items-center justify-between gap-3 pb-2.5 border-b border-ledger-border-strong dark:border-ledger-border-strong-dark">
-                    <Pressable
-                      onPress={() => toggleSection('LOANS')}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${
-                        collapsedSections.LOANS ? 'Expand' : 'Collapse'
-                      } Loans & Fixed Payoffs section`}
-                      accessibilityState={{ expanded: !collapsedSections.LOANS }}
-                      className="flex-1 min-w-0 min-h-[44px] flex-row items-center gap-2 active:opacity-75"
-                    >
-                      <AppIcon
-                        name={
-                          collapsedSections.LOANS ? 'chevronRight' : 'chevronDown'
-                        }
-                        size={16}
-                        color={theme.textSecondary}
-                      />
-                      <AppIcon name="loan" size={18} color={theme.info} />
-                      <ThemedText
-                        accessibilityRole="header"
-                        className="text-base sm:text-lg font-extrabold tracking-tight text-ledger-ink dark:text-ledger-ink-dark flex-shrink"
-                      >
-                        Loans &amp; Fixed Payoffs
-                      </ThemedText>
-                      <View className="shrink-0 px-2 py-0.5 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark">
-                        <ThemedText
-                          numeric
-                          className="text-xs font-bold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
-                        >
-                          {filteredLoans.length}
-                        </ThemedText>
-                      </View>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => handleOpenAdd('LOAN')}
-                      accessibilityRole="button"
-                      accessibilityLabel="Add Loan"
-                      className="shrink-0 min-h-[44px] px-3 justify-center"
-                    >
-                      <ThemedText className="text-xs sm:text-sm font-bold text-brand-500 dark:text-brand-400">
-                        + Add Loan
-                      </ThemedText>
-                    </Pressable>
                   </View>
-
-                  {!collapsedSections.LOANS ? (
-                    filteredLoans.length === 0 ? (
-                    <View className="p-5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark items-center gap-2">
-                      <AppIcon name="loan" size={22} color={theme.textMuted} />
-                      <ThemedText className="text-xs font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary text-center">
-                        No personal, auto, or SSS/Pag-IBIG loans tracked yet.
-                      </ThemedText>
-                    </View>
-                  ) : (
-                    <View className="gap-3">
-                      {loanRows.map((row, rowIndex) => (
-                        <View
-                          key={`loan-row-${rowIndex}`}
-                          className="flex-row items-stretch gap-3"
-                        >
-                          {row.map((loan) => (
-                            <View key={loan.id} className="flex-1 min-w-0">
-                              <ObligationCard
-                                commitment={loan}
-                                account={accountLookup.get(loan.accountId)}
-                                nextPaydayDate={nextPaydayDate}
-                                isDeleting={deleteMutation.isPending}
-                                isUnpaying={unpayMutation.isPending}
-                                onPay={() =>
-                                  setPayingModalState({ commitment: loan, mode: 'pay' })
-                                }
-                                onAdvancePay={() =>
-                                  setPayingModalState({
-                                    commitment: loan,
-                                    mode: 'advance',
-                                  })
-                                }
-                                onUnpay={() => handleUnpayObligation(loan)}
-                                onEdit={() => {
-                                  setEditingCommitment(loan);
-                                  setFormVisible(true);
-                                }}
-                                onDelete={() => handleDeleteObligation(loan.id)}
-                              />
-                            </View>
-                          ))}
-                          {Array.from({ length: debtGridColumns - row.length }).map(
-                            (_, spacerIndex) => (
-                              <View
-                                key={`loan-spacer-${rowIndex}-${spacerIndex}`}
-                                className="flex-1 min-w-0"
-                              />
-                            ),
-                          )}
-                        </View>
-                      ))}
-                    </View>
-                  )
-                  ) : null}
-                </View>
-              ) : null}
-
-              {/* Home & Utilities Section */}
-              {renderBillsSection ? (
-                <View className="gap-3.5">
-                  <View className="flex-row items-center justify-between gap-3 pb-2.5 border-b border-ledger-border-strong dark:border-ledger-border-strong-dark">
-                    <Pressable
-                      onPress={() => toggleSection('BILLS')}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${
-                        collapsedSections.BILLS ? 'Expand' : 'Collapse'
-                      } Home & Utilities section`}
-                      accessibilityState={{ expanded: !collapsedSections.BILLS }}
-                      className="flex-1 min-w-0 min-h-[44px] flex-row items-center gap-2 active:opacity-75"
-                    >
-                      <AppIcon
-                        name={
-                          collapsedSections.BILLS ? 'chevronRight' : 'chevronDown'
-                        }
-                        size={16}
-                        color={theme.textSecondary}
-                      />
-                      <View className="flex-1 min-w-0">
-                        <View className="flex-row items-center gap-2">
-                          <AppIcon name="calendar" size={18} color={theme.textSecondary} />
+                ) : (
+                  <View className="gap-6">
+                    {/* Credit Cards Section */}
+                    {renderCardsSection ? (
+                      <View className="gap-2">
+                        <View className="flex-row items-center justify-between px-1">
                           <ThemedText
                             accessibilityRole="header"
-                            className="text-base sm:text-lg font-extrabold tracking-tight text-ledger-ink dark:text-ledger-ink-dark flex-shrink"
+                            className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
                           >
-                            Home &amp; Utilities
+                            Credit Cards
                           </ThemedText>
-                          <View className="shrink-0 px-2 py-0.5 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark">
+                          {filteredCreditCards.length > 0 ? (
                             <ThemedText
                               numeric
-                              className="text-xs font-bold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
+                              style={TABULAR_NUMS_STYLE}
+                              className="text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
                             >
-                              {filteredBills.length}
+                              {filteredCreditCards.length}
                             </ThemedText>
-                          </View>
+                          ) : null}
                         </View>
-                        <ThemedText className="text-xs font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary mt-0.5">
-                          Editable recurring bill amounts
-                        </ThemedText>
-                      </View>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => handleOpenAdd('BILL')}
-                      accessibilityRole="button"
-                      accessibilityLabel="Add Home or Utility Bill"
-                      className="shrink-0 min-h-[44px] px-3 justify-center"
-                    >
-                      <ThemedText className="text-xs sm:text-sm font-bold text-brand-500 dark:text-brand-400">
-                        + Add Bill
-                      </ThemedText>
-                    </Pressable>
-                  </View>
 
-                  {!collapsedSections.BILLS ? (
-                    filteredBills.length === 0 ? (
-                    <View className="p-5 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark items-center gap-2">
-                      <AppIcon name="calendar" size={22} color={theme.textMuted} />
-                      <ThemedText className="text-xs font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary text-center">
-                        Add recurring rent, electricity, water, or internet bills here.
-                      </ThemedText>
-                    </View>
-                  ) : (
-                    <View className="gap-3">
-                      {billRows.map((row, rowIndex) => (
-                        <View
-                          key={`bill-row-${rowIndex}`}
-                          className="flex-row items-stretch gap-3"
-                        >
-                          {row.map((bill) => (
-                            <View key={bill.id} className="flex-1 min-w-0">
-                              <ObligationCard
-                                commitment={bill}
-                                account={accountLookup.get(bill.accountId)}
-                                nextPaydayDate={nextPaydayDate}
-                                isDeleting={deleteMutation.isPending}
-                                isUnpaying={unpayMutation.isPending}
-                                onPay={() =>
-                                  setPayingModalState({ commitment: bill, mode: 'pay' })
-                                }
-                                onAdvancePay={() =>
-                                  setPayingModalState({
-                                    commitment: bill,
-                                    mode: 'advance',
-                                  })
-                                }
-                                onCashAdvance={() => setAdvancingCommitment(bill)}
-                                onUnpay={() => handleUnpayObligation(bill)}
-                                onEdit={() => {
-                                  setEditingCommitment(bill);
-                                  setFormVisible(true);
-                                }}
-                                onDelete={() => handleDeleteObligation(bill.id)}
-                              />
+                        <View className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark overflow-hidden">
+                          {filteredCreditCards.length === 0 ? (
+                            <View className="p-5 items-center gap-2.5">
+                              <AppIcon name="creditCard" size={22} color={theme.textMuted} />
+                              <ThemedText className="text-[14px] font-semibold text-ledger-ink dark:text-ledger-ink-dark text-center">
+                                No credit cards added yet
+                              </ThemedText>
+                              <ThemedText className="text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary text-center max-w-[280px]">
+                                Add a credit card account to track swipes, installments, and your upcoming bill.
+                              </ThemedText>
+                              <Pressable
+                                onPress={() => router.push('/accounts')}
+                                accessibilityRole="button"
+                                accessibilityLabel="Manage Accounts"
+                                className="min-h-[44px] px-4 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center mt-1 active:opacity-75"
+                              >
+                                <ThemedText className="text-[13px] font-semibold text-ledger-ink dark:text-ledger-ink-dark">
+                                  Manage Accounts
+                                </ThemedText>
+                              </Pressable>
                             </View>
-                          ))}
-                          {Array.from({ length: debtGridColumns - row.length }).map(
-                            (_, spacerIndex) => (
-                              <View
-                                key={`bill-spacer-${rowIndex}-${spacerIndex}`}
-                                className="flex-1 min-w-0"
-                              />
-                            ),
+                          ) : (
+                            filteredCreditCards.map((summary, index) => (
+                              <View key={summary.account.id}>
+                                {index > 0 ? (
+                                  <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark ml-4" />
+                                ) : null}
+                                <CreditCardDebtCard
+                                  summary={summary}
+                                  liquidAccounts={liquidAccounts}
+                                  isUnpaying={unpayMutation.isPending}
+                                  isUnpayingBill={unpayCardMutation.isPending}
+                                  onAddInstallment={(cardId) =>
+                                    handleOpenAdd('CREDIT_CARD_INSTALLMENT', cardId)
+                                  }
+                                  onPayInstallment={(inst, mode) =>
+                                    setPayingModalState({ commitment: inst, mode })
+                                  }
+                                  onEditInstallment={(inst) => {
+                                    setEditingCommitment(inst);
+                                    setFormVisible(true);
+                                  }}
+                                  onDeleteInstallment={handleDeleteObligation}
+                                  onUnpayInstallment={handleUnpayObligation}
+                                  onUnpayBill={handleUnpayCardBill}
+                                  onBillPaid={showSuccess}
+                                />
+                              </View>
+                            ))
                           )}
                         </View>
-                      ))}
-                    </View>
-                  )
-                  ) : null}
-                </View>
-              ) : null}
-            </View>
-          )}
-        </ScrollView>
+                      </View>
+                    ) : null}
+
+                    {/* Loans & Bills Section */}
+                    {renderObligationsSection ? (
+                      <View className="gap-2">
+                        <View className="flex-row items-center justify-between px-1">
+                          <ThemedText
+                            accessibilityRole="header"
+                            className="text-[13px] font-semibold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
+                          >
+                            {obligationSectionTitle}
+                          </ThemedText>
+                          <Pressable
+                            onPress={() => handleOpenAdd(obligationAddKind)}
+                            accessibilityRole="button"
+                            accessibilityLabel={obligationAddLabel}
+                            className="min-h-[44px] px-2 -my-3 justify-center active:opacity-75"
+                          >
+                            <ThemedText className="text-[13px] font-semibold text-brand-500 dark:text-brand-400">
+                              {obligationAddLabel}
+                            </ThemedText>
+                          </Pressable>
+                        </View>
+
+                        <View className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark overflow-hidden">
+                          {obligationItems.total === 0 ? (
+                            <View className="p-5 items-center gap-2.5">
+                              <AppIcon
+                                name={activeTab === 'LOANS' ? 'loan' : 'calendar'}
+                                size={22}
+                                color={theme.textMuted}
+                              />
+                              <ThemedText className="text-[14px] font-semibold text-ledger-ink dark:text-ledger-ink-dark text-center">
+                                {activeTab === 'LOANS'
+                                  ? 'No loans tracked yet'
+                                  : activeTab === 'BILLS'
+                                    ? 'No recurring bills yet'
+                                    : 'No loans or bills tracked yet'}
+                              </ThemedText>
+                              <ThemedText className="text-[13px] text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary text-center max-w-[280px]">
+                                {activeTab === 'LOANS'
+                                  ? 'Track personal, auto, or SSS/Pag-IBIG loans with payoff progress.'
+                                  : 'Add rent, electricity, water, internet, or recurring monthly dues.'}
+                              </ThemedText>
+                              <Pressable
+                                onPress={() => handleOpenAdd(obligationAddKind)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Add Obligation"
+                                className="min-h-[44px] px-4 rounded-full bg-ledger-action dark:bg-ledger-action-dark items-center justify-center mt-1 active:opacity-90"
+                              >
+                                <ThemedText className="text-[13px] font-semibold text-ledger-on-action dark:text-ledger-on-action-dark">
+                                  Add Obligation
+                                </ThemedText>
+                              </Pressable>
+                            </View>
+                          ) : (
+                            <>
+                              {obligationItems.active.map((item, index) => (
+                                <View key={item.id}>
+                                  {index > 0 ? (
+                                    <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark ml-4" />
+                                  ) : null}
+                                  {renderObligationRow(item)}
+                                </View>
+                              ))}
+
+                              {obligationItems.paidOff.length > 0 ? (
+                                <View>
+                                  {obligationItems.active.length > 0 ? (
+                                    <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark ml-4" />
+                                  ) : null}
+                                  <Pressable
+                                    onPress={() => setShowPaidOff((prev) => !prev)}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`${
+                                      isPaidOffExpanded ? 'Hide' : 'Show'
+                                    } ${obligationItems.paidOff.length} paid off obligations`}
+                                    accessibilityState={{ expanded: isPaidOffExpanded }}
+                                    className="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-2 active:bg-ledger-selected dark:active:bg-ledger-selected-dark"
+                                  >
+                                    <ThemedText
+                                      numeric
+                                      style={TABULAR_NUMS_STYLE}
+                                      className="text-[13px] font-medium text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
+                                    >
+                                      Paid off ({obligationItems.paidOff.length})
+                                    </ThemedText>
+                                    <AppIcon
+                                      name={isPaidOffExpanded ? 'chevronDown' : 'chevronRight'}
+                                      size={16}
+                                      color={theme.textMuted}
+                                    />
+                                  </Pressable>
+
+                                  {isPaidOffExpanded
+                                    ? obligationItems.paidOff.map((item) => (
+                                        <View key={item.id}>
+                                          <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark ml-4" />
+                                          {renderObligationRow(item)}
+                                        </View>
+                                      ))
+                                    : null}
+                                </View>
+                              ) : null}
+                            </>
+                          )}
+                        </View>
+                      </View>
+                    ) : null}
+                  </View>
+                )}
+              </View>
+            )}
+          </ScrollView>
         </KeyboardAvoidingView>
 
         <ObligationFormModal

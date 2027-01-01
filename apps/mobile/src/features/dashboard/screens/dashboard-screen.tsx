@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Modal,
   Platform,
   Pressable,
   ScrollView,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,11 +20,7 @@ import { AppIcon } from '@/common/components/app-icon';
 import { useFeedback } from '@/common/components/feedback-provider';
 import { ThemedText } from '@/common/components/themed-text';
 import { ThemedView } from '@/common/components/themed-view';
-import {
-  BottomTabInset,
-  TABULAR_NUMS_STYLE,
-  WebMaxPageWidth,
-} from '@/common/constants/theme';
+import { BottomTabInset, WebMaxPageWidth } from '@/common/constants/theme';
 import { useRequireAuth } from '@/common/hooks/use-require-auth';
 import { useTheme } from '@/common/hooks/use-theme';
 import { LogPaydayModal } from '@/features/accounts/components/log-payday-modal';
@@ -50,8 +48,11 @@ export function DashboardScreen() {
   const theme = useTheme();
   const { showSuccess } = useFeedback();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const isDesktop = windowWidth >= 768;
 
   const [quickExpenseOpen, setQuickExpenseOpen] = useState(false);
+  const [freedomSheetOpen, setFreedomSheetOpen] = useState(false);
   const [budgetModalOpen, setBudgetModalOpen] = useState(false);
   const [categoryBudgetsOpen, setCategoryBudgetsOpen] = useState(false);
   const [payingPayday, setPayingPayday] = useState<UpcomingPayday | null>(null);
@@ -72,23 +73,51 @@ export function DashboardScreen() {
   const { nextPayday } = useNextPayday();
   const logPaydayMutation = useLogPayday();
 
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !freedomSheetOpen) {
+      return;
+    }
+    const win = globalThis as unknown as {
+      addEventListener?: (type: string, listener: (e: { key?: string }) => void) => void;
+      removeEventListener?: (type: string, listener: (e: { key?: string }) => void) => void;
+    };
+    const handleKeyDown = (event: { key?: string }) => {
+      if (event.key === 'Escape') {
+        setFreedomSheetOpen(false);
+      }
+    };
+    win.addEventListener?.('keydown', handleKeyDown);
+    return () => {
+      win.removeEventListener?.('keydown', handleKeyDown);
+    };
+  }, [freedomSheetOpen]);
+
   if (!isAuthenticated) {
     return null;
   }
 
   const currency = accounts[0]?.currency ?? DEFAULT_CURRENCY;
   const liquidAccounts = accounts.filter((a) => a.accountType !== 'CREDIT_CARD');
-  const totalLiquidMinor = liquidAccounts.reduce(
-    (sum, a) => sum + a.balanceMinor,
-    0,
-  );
   const scrollBottomPadding = Math.max(40, BottomTabInset + insets.bottom + 28);
 
-  const todayDisplay = new Date().toLocaleDateString(undefined, {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  });
+  const currentMonthSpendingLabel = `${new Date().toLocaleDateString(undefined, {
+    month: 'long',
+  })} Spending`;
+
+  const hasFreedomMetrics =
+    !freedomQuery.isLoading &&
+    !freedomQuery.isError &&
+    Boolean(freedomQuery.metrics) &&
+    !freedomQuery.metrics?.isEmpty;
+
+  const netLiquidMinor = hasFreedomMetrics
+    ? freedomQuery.metrics?.netLiquidCashMinor
+    : undefined;
+
+  const freedomStageLabel =
+    hasFreedomMetrics && freedomQuery.metrics
+      ? `Stage ${freedomQuery.metrics.currentStage}`
+      : undefined;
 
   const handleLogPayday = async (params: {
     sourceId: string;
@@ -115,47 +144,35 @@ export function DashboardScreen() {
           contentContainerStyle={{
             width: '100%',
             paddingHorizontal: 16,
-            paddingTop: 16,
+            paddingTop: isDesktop ? 24 : 12,
             paddingBottom: scrollBottomPadding,
             ...(Platform.OS === 'web'
               ? { maxWidth: WebMaxPageWidth, alignSelf: 'center' as const }
               : {}),
           }}
         >
-          {/* Compact Home Header */}
-          <View className="flex-row flex-wrap items-center justify-between gap-3 mb-4">
-            <View className="flex-1 min-w-[180px]">
-              <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                {todayDisplay}
-              </ThemedText>
+          {/* Desktop-only compact Home title header */}
+          {isDesktop ? (
+            <View className="mb-5">
               <ThemedText
                 accessibilityRole="header"
-                className="text-2xl font-extrabold tracking-tight text-ledger-ink dark:text-ledger-ink-dark"
+                className="text-2xl font-bold tracking-tight text-ledger-ink dark:text-ledger-ink-dark"
               >
                 Home
               </ThemedText>
             </View>
+          ) : null}
 
-            <Pressable
-              onPress={() => setQuickExpenseOpen(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Log Expense"
-              className="min-h-[44px] bg-brand-500 dark:bg-brand-400 active:opacity-90 px-4 py-2.5 rounded-full flex-row items-center gap-1.5"
-            >
-              <AppIcon name="add" size={16} color={theme.onPrimary} />
-              <ThemedText className="text-ledger-canvas dark:text-brand-900 font-bold text-xs sm:text-sm">
-                Log Spend
-              </ThemedText>
-            </Pressable>
-          </View>
-
-          <View className="gap-4">
-            {/* Block 1: Hero Safe to Spend until Next Payday */}
+          <View className="gap-5">
+            {/* Block 1: Open-Canvas Safe to Spend Hero */}
             <SafeToSpendCard
               metrics={safeToSpendQuery.data}
               currency={currency}
               isLoading={safeToSpendQuery.isLoading || metricsLoading}
               isError={safeToSpendQuery.isError}
+              netLiquidMinor={netLiquidMinor}
+              freedomStageLabel={freedomStageLabel}
+              freedomIsEmpty={Boolean(freedomQuery.metrics?.isEmpty)}
               onRetry={() => {
                 void Promise.all([safeToSpendQuery.refetch(), refetchMetrics()]);
               }}
@@ -166,31 +183,11 @@ export function DashboardScreen() {
                 })
               }
               onPressDebts={() => router.push('/debts')}
+              onPressNetLiquid={() => router.push('/accounts')}
+              onPressFreedom={() => setFreedomSheetOpen(true)}
             />
 
-            {/* Block 2: Financial Freedom Roadmap */}
-            <FinancialFreedomCard
-              metrics={freedomQuery.metrics}
-              currency={currency}
-              isLoading={freedomQuery.isLoading}
-              isError={freedomQuery.isError}
-              onRetry={() => {
-                void freedomQuery.refetch();
-              }}
-              onPressSetup={() => router.push('/accounts')}
-              onPressMove={(move) => {
-                if (move.routeParams) {
-                  router.push({
-                    pathname: move.route,
-                    params: move.routeParams,
-                  });
-                } else {
-                  router.push(move.route);
-                }
-              }}
-            />
-
-            {/* Block 3: Next Payday & Obligations Due Before Payday */}
+            {/* Block 2: Coming Up Flat Grouped Sheet */}
             <RemainingPayablesCard
               nextPayday={nextPayday}
               nextPaydayDate={nextPaydayDate}
@@ -214,7 +211,7 @@ export function DashboardScreen() {
               onViewAllDebts={() => router.push('/debts')}
             />
 
-            {/* Block 3: Day-to-Day Spending */}
+            {/* Block 3: Current Month Spending Flat Grouped Sheet */}
             <CategoryBreakdownCard
               todayExpenseMinor={metrics.todayExpenseMinor}
               monthExpenseMinor={metrics.expenseMinor}
@@ -222,6 +219,7 @@ export function DashboardScreen() {
               budget={metrics.budget}
               monthOverMonth={monthOverMonth}
               currency={currency}
+              monthLabel={currentMonthSpendingLabel}
               onEditBudget={() => setBudgetModalOpen(true)}
               onManageCategoryBudgets={() => setCategoryBudgetsOpen(true)}
               onSelectCategory={(categoryId) =>
@@ -232,61 +230,85 @@ export function DashboardScreen() {
               }
               onViewAllSpending={() => router.push('/transactions')}
             />
-
-            {/* Block 4: Total Debt & Accounts Strip */}
-            <View className="flex-row flex-wrap gap-3">
-              <Pressable
-                onPress={() => router.push('/accounts')}
-                accessibilityRole="button"
-                accessibilityLabel="Open Accounts"
-                className="flex-1 min-w-[160px] p-4 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark gap-1 active:opacity-80"
-              >
-                <View className="flex-row items-center justify-between">
-                  <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                    Cash &amp; Banks
-                  </ThemedText>
-                  <AppIcon name="chevronRight" size={14} color={theme.textMuted} />
-                </View>
-                <ThemedText
-                  numeric
-                  style={TABULAR_NUMS_STYLE}
-                  className="text-lg font-extrabold text-ledger-ink dark:text-ledger-ink-dark"
-                >
-                  {formatMinorUnits(totalLiquidMinor, currency)}
-                </ThemedText>
-                <ThemedText className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-                  {liquidAccounts.length}{' '}
-                  {liquidAccounts.length === 1 ? 'account' : 'accounts'}
-                </ThemedText>
-              </Pressable>
-
-              <Pressable
-                onPress={() => router.push('/debts')}
-                accessibilityRole="button"
-                accessibilityLabel="Open Debts"
-                className="flex-1 min-w-[160px] p-4 rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark gap-1 active:opacity-80"
-              >
-                <View className="flex-row items-center justify-between">
-                  <ThemedText className="text-[11px] font-bold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
-                    Total Debt
-                  </ThemedText>
-                  <AppIcon name="chevronRight" size={14} color={theme.textMuted} />
-                </View>
-                <ThemedText
-                  numeric
-                  style={TABULAR_NUMS_STYLE}
-                  className="text-lg font-extrabold text-ledger-terracotta dark:text-ledger-terracotta-dark"
-                >
-                  {formatMinorUnits(overview.totalDebtRemainingMinor, currency)}
-                </ThemedText>
-                <ThemedText className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
-                  Card bills:{' '}
-                  {formatMinorUnits(overview.totalCreditCardUpcomingBillMinor, currency)}
-                </ThemedText>
-              </Pressable>
-            </View>
           </View>
         </ScrollView>
+
+        {/* Financial Freedom Bottom Sheet */}
+        <Modal
+          visible={freedomSheetOpen}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setFreedomSheetOpen(false)}
+        >
+          <View className="flex-1 justify-end bg-black/45">
+            <Pressable
+              className="flex-1"
+              onPress={() => setFreedomSheetOpen(false)}
+              accessibilityRole="button"
+              accessibilityLabel="Close financial freedom sheet"
+            />
+
+            <View
+              className={`max-h-[85%] rounded-t-3xl bg-ledger-surface dark:bg-ledger-surface-dark border-t border-ledger-border dark:border-ledger-border-dark overflow-hidden ${
+                isDesktop ? 'self-center w-full max-w-[540px] border-x' : 'w-full'
+              }`}
+              style={{ paddingBottom: Math.max(16, insets.bottom) }}
+            >
+              {/* Drag Handle & Sheet Header */}
+              <View className="items-center pt-2.5">
+                <View className="w-10 h-1 rounded-full bg-ledger-border-strong dark:bg-ledger-border-strong-dark" />
+              </View>
+
+              <View className="px-5 py-2.5 flex-row items-center justify-between gap-3">
+                <ThemedText
+                  accessibilityRole="header"
+                  className="text-base font-bold text-ledger-ink dark:text-ledger-ink-dark"
+                >
+                  Financial Freedom
+                </ThemedText>
+
+                <Pressable
+                  onPress={() => setFreedomSheetOpen(false)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close"
+                  className="w-11 h-11 rounded-full items-center justify-center active:bg-ledger-subtle dark:active:bg-ledger-subtle-dark"
+                >
+                  <AppIcon name="close" size={20} color={theme.textSecondary} />
+                </Pressable>
+              </View>
+
+              <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark" />
+
+              <ScrollView showsVerticalScrollIndicator={false}>
+                <FinancialFreedomCard
+                  embedded
+                  metrics={freedomQuery.metrics}
+                  currency={currency}
+                  isLoading={freedomQuery.isLoading}
+                  isError={freedomQuery.isError}
+                  onRetry={() => {
+                    void freedomQuery.refetch();
+                  }}
+                  onPressSetup={() => {
+                    setFreedomSheetOpen(false);
+                    router.push('/accounts');
+                  }}
+                  onPressMove={(move) => {
+                    setFreedomSheetOpen(false);
+                    if (move.routeParams) {
+                      router.push({
+                        pathname: move.route,
+                        params: move.routeParams,
+                      });
+                    } else {
+                      router.push(move.route);
+                    }
+                  }}
+                />
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
 
         <TransactionFormModal
           visible={quickExpenseOpen}
