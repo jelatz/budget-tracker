@@ -12,6 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   DEFAULT_CURRENCY_SYMBOL,
+  formatCalendarDateShort,
   formatDateInputValue,
   formatMinorUnits,
   minorUnitsToDecimalInput,
@@ -30,6 +31,7 @@ import { getUserErrorMessage } from '@/common/lib/error-message';
 export interface LogPaydayModalProps {
   visible: boolean;
   source: IncomeSource | null;
+  scheduledDate?: string | null;
   accounts: readonly Account[];
   isSubmitting: boolean;
   onClose: () => void;
@@ -45,6 +47,7 @@ export interface LogPaydayModalProps {
 export function LogPaydayModal({
   visible,
   source,
+  scheduledDate,
   accounts,
   isSubmitting,
   onClose,
@@ -82,6 +85,8 @@ export function LogPaydayModal({
     return null;
   }
 
+  const todayStr = formatDateInputValue(new Date().toISOString());
+  const isOverdueScheduled = Boolean(scheduledDate && scheduledDate < todayStr);
   const compatibleAccounts = accounts.filter((a) => a.currency === source.currency);
 
   const handleConfirm = async () => {
@@ -165,6 +170,11 @@ export function LogPaydayModal({
                 >
                   {source.name}
                 </ThemedText>
+                {isOverdueScheduled && scheduledDate ? (
+                  <ThemedText className="text-xs font-medium text-ledger-ochre dark:text-ledger-ochre-dark mt-0.5">
+                    {`Scheduled ${formatCalendarDateShort(scheduledDate)} · Overdue`}
+                  </ThemedText>
+                ) : null}
               </View>
 
               <Pressable
@@ -198,11 +208,11 @@ export function LogPaydayModal({
               <View className="gap-4">
                 {/* Amount */}
                 <View className="gap-1.5">
-                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
                     {`Take-Home Pay (${DEFAULT_CURRENCY_SYMBOL} ${source.currency})`}
                   </ThemedText>
                   <View className="flex-row items-center border border-ledger-border-strong dark:border-ledger-border-strong-dark bg-ledger-subtle dark:bg-ledger-subtle-dark rounded-xl px-4 py-3">
-                    <ThemedText className="text-2xl font-bold text-ledger-ink-muted dark:text-ledger-ink-dark-muted mr-2">
+                    <ThemedText className="text-2xl font-bold text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary mr-2">
                       {DEFAULT_CURRENCY_SYMBOL}
                     </ThemedText>
                     <TextInput
@@ -226,7 +236,7 @@ export function LogPaydayModal({
 
                 {/* Date */}
                 <View className="gap-1.5">
-                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
                     Pay Date (YYYY-MM-DD)
                   </ThemedText>
                   <TextInput
@@ -241,13 +251,13 @@ export function LogPaydayModal({
                     keyboardType="numbers-and-punctuation"
                     style={TABULAR_NUMS_STYLE}
                     editable={!isSubmitting}
-                    className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-sm font-medium text-ledger-ink dark:text-ledger-ink-dark"
+                    className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-base font-medium text-ledger-ink dark:text-ledger-ink-dark"
                   />
                 </View>
 
                 {/* Deposit Account */}
                 <View className="gap-1.5">
-                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
                     Deposit To
                   </ThemedText>
                   <View className="flex-row flex-wrap gap-2">
@@ -285,7 +295,7 @@ export function LogPaydayModal({
 
                 {/* Note */}
                 <View className="gap-1.5">
-                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
                     Note (Optional)
                   </ThemedText>
                   <TextInput
@@ -296,7 +306,7 @@ export function LogPaydayModal({
                     accessibilityLabel="Payday note"
                     maxLength={280}
                     editable={!isSubmitting}
-                    className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-sm text-ledger-ink dark:text-ledger-ink-dark"
+                    className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-base text-ledger-ink dark:text-ledger-ink-dark"
                   />
                 </View>
               </View>
@@ -321,14 +331,14 @@ export function LogPaydayModal({
                 disabled={isSubmitting}
                 accessibilityRole="button"
                 accessibilityLabel="Record Payday"
-                className={`flex-1 min-h-[44px] py-2.5 rounded-xl bg-brand-500 dark:bg-brand-400 items-center justify-center active:opacity-85 ${
+                className={`flex-1 min-h-[44px] py-2.5 rounded-xl bg-ledger-action dark:bg-ledger-action-dark items-center justify-center active:opacity-85 ${
                   isSubmitting ? 'opacity-60' : ''
                 }`}
               >
                 {isSubmitting ? (
-                  <ActivityIndicator size="small" color={theme.onPrimary} />
+                  <ActivityIndicator size="small" color={theme.onActionPrimary} />
                 ) : (
-                  <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-brand-900">
+                  <ThemedText className="text-xs font-bold text-ledger-on-action dark:text-ledger-on-action-dark">
                     Record Payday
                   </ThemedText>
                 )}

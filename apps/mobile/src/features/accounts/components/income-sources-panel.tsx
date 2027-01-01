@@ -33,7 +33,10 @@ export function IncomeSourcesPanel() {
 
   const [sourceModalVisible, setSourceModalVisible] = useState(false);
   const [editingSource, setEditingSource] = useState<IncomeSource | null>(null);
-  const [paydayModalSource, setPaydayModalSource] = useState<IncomeSource | null>(null);
+  const [paydayModalState, setPaydayModalState] = useState<{
+    source: IncomeSource;
+    scheduledDate?: string;
+  } | null>(null);
 
   const periodMonth = getCurrentPeriod();
   const { plan, accounts, categories, isLoading, isError, refetch } =
@@ -150,57 +153,95 @@ export function IncomeSourcesPanel() {
               </View>
             ) : (
               <View className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark overflow-hidden">
-                {paydays.map((pd, index) => (
-                  <View key={`${pd.source.id}-${pd.date}`}>
-                    {index > 0 ? (
-                      <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark ml-4" />
-                    ) : null}
-                    <View className="px-4 py-3.5 flex-row items-center justify-between gap-3">
-                      <View className="flex-1 min-w-0 gap-0.5">
-                        <View className="flex-row items-center gap-2">
-                          <View
-                            className="w-2.5 h-2.5 rounded-full"
-                            style={{ backgroundColor: pd.source.color }}
-                          />
+                {paydays.map((pd, index) => {
+                  const isOverdue = Boolean(pd.isOverdue || pd.daysUntil < 0);
+                  const daysLate = Math.abs(pd.daysUntil);
+                  const amountSuffix =
+                    pd.expectedAmountMinor > 0
+                      ? ` · ${formatMinorUnits(
+                          pd.expectedAmountMinor,
+                          pd.source.currency,
+                        )}`
+                      : '';
+                  const dateCopy = isOverdue
+                    ? `Overdue · ${formatCalendarDateShort(pd.date)} (${daysLate} ${
+                        daysLate === 1 ? 'day' : 'days'
+                      } ago)${amountSuffix}`
+                    : pd.isToday
+                      ? `Today${amountSuffix}`
+                      : `${formatCalendarDateShort(pd.date)} · in ${pd.daysUntil} ${
+                          pd.daysUntil === 1 ? 'day' : 'days'
+                        }${amountSuffix}`;
+
+                  return (
+                    <View key={`${pd.source.id}-${pd.date}`}>
+                      {index > 0 ? (
+                        <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark ml-4" />
+                      ) : null}
+                      <View className="px-4 py-3.5 flex-row items-center justify-between gap-3">
+                        <View className="flex-1 min-w-0 gap-0.5">
+                          <View className="flex-row items-center gap-2">
+                            <View
+                              className="w-2.5 h-2.5 rounded-full"
+                              style={{ backgroundColor: pd.source.color }}
+                            />
+                            <ThemedText
+                              className="text-sm font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+                              numberOfLines={1}
+                            >
+                              {pd.source.name}
+                            </ThemedText>
+                          </View>
                           <ThemedText
-                            className="text-sm font-semibold text-ledger-ink dark:text-ledger-ink-dark"
-                            numberOfLines={1}
+                            numeric
+                            style={TABULAR_NUMS_STYLE}
+                            className={`text-xs ${
+                              isOverdue
+                                ? 'font-medium text-ledger-ochre dark:text-ledger-ochre-dark'
+                                : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
+                            }`}
                           >
-                            {pd.source.name}
+                            {dateCopy}
                           </ThemedText>
                         </View>
-                        <ThemedText
-                          numeric
-                          style={TABULAR_NUMS_STYLE}
-                          className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary"
-                        >
-                          {pd.isToday
-                            ? 'Today'
-                            : `${formatCalendarDateShort(pd.date)} · in ${pd.daysUntil} ${
-                                pd.daysUntil === 1 ? 'day' : 'days'
-                              }`}{' '}
-                          {pd.expectedAmountMinor > 0
-                            ? `· ${formatMinorUnits(
-                                pd.expectedAmountMinor,
-                                pd.source.currency,
-                              )}`
-                            : ''}
-                        </ThemedText>
-                      </View>
 
-                      <Pressable
-                        onPress={() => setPaydayModalSource(pd.source)}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Receive pay for ${pd.source.name}`}
-                        className="min-h-[44px] px-3.5 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark justify-center active:opacity-75"
-                      >
-                        <ThemedText className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark">
-                          Receive Pay
-                        </ThemedText>
-                      </Pressable>
+                        {pd.isReceived ? (
+                          <View className="min-h-[44px] px-3 justify-center shrink-0">
+                            <ThemedText className="text-xs font-semibold text-ledger-pine dark:text-ledger-pine-dark">
+                              Received
+                            </ThemedText>
+                          </View>
+                        ) : (
+                          <Pressable
+                            onPress={() =>
+                              setPaydayModalState({
+                                source: pd.source,
+                                scheduledDate: pd.date,
+                              })
+                            }
+                            accessibilityRole="button"
+                            accessibilityLabel={`Receive pay for ${pd.source.name}`}
+                            className={`min-h-[44px] px-3.5 rounded-xl justify-center shrink-0 active:opacity-80 ${
+                              isOverdue
+                                ? 'bg-ledger-action dark:bg-ledger-action-dark'
+                                : 'bg-ledger-subtle dark:bg-ledger-subtle-dark'
+                            }`}
+                          >
+                            <ThemedText
+                              className={`text-xs font-semibold ${
+                                isOverdue
+                                  ? 'text-ledger-on-action dark:text-ledger-on-action-dark'
+                                  : 'text-ledger-ink dark:text-ledger-ink-dark'
+                              }`}
+                            >
+                              Receive Pay
+                            </ThemedText>
+                          </Pressable>
+                        )}
+                      </View>
                     </View>
-                  </View>
-                ))}
+                  );
+                })}
               </View>
             )}
           </View>
@@ -290,7 +331,7 @@ export function IncomeSourcesPanel() {
                         </Pressable>
 
                         <Pressable
-                          onPress={() => setPaydayModalSource(src)}
+                          onPress={() => setPaydayModalState({ source: src })}
                           accessibilityRole="button"
                           accessibilityLabel={`Log Payday for ${src.name}`}
                           className="min-h-[44px] px-4 rounded-xl bg-ledger-action dark:bg-ledger-action-dark justify-center active:opacity-85"
@@ -324,11 +365,12 @@ export function IncomeSourcesPanel() {
       />
 
       <LogPaydayModal
-        visible={paydayModalSource !== null}
-        source={paydayModalSource}
+        visible={paydayModalState !== null}
+        source={paydayModalState?.source ?? null}
+        scheduledDate={paydayModalState?.scheduledDate ?? null}
         accounts={accounts.filter((a) => a.accountType !== 'CREDIT_CARD')}
         isSubmitting={logPaydayMutation.isPending}
-        onClose={() => setPaydayModalSource(null)}
+        onClose={() => setPaydayModalState(null)}
         onSubmit={handleRecordPayday}
       />
     </View>

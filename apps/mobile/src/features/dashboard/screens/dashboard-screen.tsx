@@ -324,6 +324,7 @@ export function DashboardScreen() {
         <LogPaydayModal
           visible={payingPayday !== null}
           source={payingPayday?.source ?? null}
+          scheduledDate={payingPayday?.date ?? null}
           accounts={liquidAccounts.length > 0 ? liquidAccounts : accounts}
           isSubmitting={logPaydayMutation.isPending}
           onClose={() => setPayingPayday(null)}

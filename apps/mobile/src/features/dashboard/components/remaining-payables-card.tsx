@@ -71,51 +71,74 @@ export function RemainingPayablesCard({
       {/* Single Flat Grouped Sheet */}
       <View className="rounded-2xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark overflow-hidden">
         {/* Row 1: Next Payday or Setup */}
-        {nextPayday ? (
-          <View className="min-h-[60px] px-4 py-3 flex-row items-center justify-between gap-3">
-            <View className="flex-1 min-w-0 gap-0.5">
-              <View className="flex-row items-center gap-2">
-                <View
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: nextPayday.source.color }}
-                />
+        {nextPayday ? (() => {
+          const isPaydayOverdue = Boolean(
+            nextPayday.isOverdue || nextPayday.daysUntil < 0,
+          );
+          const paydayDateLabel = isPaydayOverdue
+            ? `Overdue · ${formatCalendarDateShort(nextPayday.date)}`
+            : nextPayday.isToday
+              ? 'Today'
+              : formatCalendarDateShort(nextPayday.date);
+
+          return (
+            <View className="min-h-[60px] px-4 py-3 flex-row items-center justify-between gap-3">
+              <View className="flex-1 min-w-0 gap-0.5">
+                <View className="flex-row items-center gap-2">
+                  <View
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: nextPayday.source.color }}
+                  />
+                  <ThemedText
+                    className="text-sm font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+                    numberOfLines={1}
+                  >
+                    {nextPayday.source.name} Payday
+                  </ThemedText>
+                </View>
                 <ThemedText
-                  className="text-sm font-semibold text-ledger-ink dark:text-ledger-ink-dark"
+                  numeric
+                  style={TABULAR_NUMS_STYLE}
+                  className={`text-xs pl-4 ${
+                    isPaydayOverdue
+                      ? 'font-medium text-ledger-ochre dark:text-ledger-ochre-dark'
+                      : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
+                  }`}
                   numberOfLines={1}
                 >
-                  {nextPayday.source.name} Payday
+                  {paydayDateLabel}
+                  {nextPayday.expectedAmountMinor > 0
+                    ? ` · Est. ${formatMinorUnits(
+                        nextPayday.expectedAmountMinor,
+                        nextPayday.source.currency,
+                      )}`
+                    : ''}
                 </ThemedText>
               </View>
-              <ThemedText
-                numeric
-                style={TABULAR_NUMS_STYLE}
-                className="text-xs text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary pl-4"
-                numberOfLines={1}
-              >
-                {nextPayday.isToday
-                  ? 'Today'
-                  : formatCalendarDateShort(nextPayday.date)}
-                {nextPayday.expectedAmountMinor > 0
-                  ? ` · Est. ${formatMinorUnits(
-                      nextPayday.expectedAmountMinor,
-                      nextPayday.source.currency,
-                    )}`
-                  : ''}
-              </ThemedText>
-            </View>
 
-            <Pressable
-              onPress={() => onReceivePayday(nextPayday)}
-              accessibilityRole="button"
-              accessibilityLabel={`Log payday for ${nextPayday.source.name}`}
-              className="min-h-[44px] px-4 rounded-full bg-ledger-subtle dark:bg-ledger-subtle-dark items-center justify-center shrink-0 active:opacity-75"
-            >
-              <ThemedText className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark">
-                Log
-              </ThemedText>
-            </Pressable>
-          </View>
-        ) : (
+              <Pressable
+                onPress={() => onReceivePayday(nextPayday)}
+                accessibilityRole="button"
+                accessibilityLabel={`Log payday for ${nextPayday.source.name}`}
+                className={`min-h-[44px] px-4 rounded-full items-center justify-center shrink-0 active:opacity-80 ${
+                  isPaydayOverdue
+                    ? 'bg-ledger-action dark:bg-ledger-action-dark'
+                    : 'bg-ledger-subtle dark:bg-ledger-subtle-dark'
+                }`}
+              >
+                <ThemedText
+                  className={`text-xs font-semibold ${
+                    isPaydayOverdue
+                      ? 'text-ledger-on-action dark:text-ledger-on-action-dark'
+                      : 'text-ledger-ink dark:text-ledger-ink-dark'
+                  }`}
+                >
+                  Log
+                </ThemedText>
+              </Pressable>
+            </View>
+          );
+        })() : (
           <View className="min-h-[60px] px-4 py-3 flex-row items-center justify-between gap-3">
             <View className="flex-1 min-w-0 gap-0.5">
               <ThemedText

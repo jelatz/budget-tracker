@@ -106,6 +106,8 @@ export interface MonthlySalaryPlan {
   paydaysInMonth: Transaction[];
 }
 
+export const DEFAULT_OVERDUE_PAYDAY_GRACE_DAYS = 7;
+
 export interface UpcomingPayday {
   source: IncomeSource;
   date: string;
@@ -113,6 +115,7 @@ export interface UpcomingPayday {
   daysUntil: number;
   isToday: boolean;
   isReceived: boolean;
+  isOverdue?: boolean;
 }
 
 // getNthWeekdayOfMonth is imported from ./recurring.schema and re-exported above.
@@ -284,13 +287,30 @@ function getExpectedPayoutMinor(source: IncomeSource): number {
   return source.expectedMonthlyMinor;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const EARLY_PAYDAY_MATCH_DAYS = 3;
+
 function isPaydayReceived(
   sourceId: string,
   scheduledDate: Date,
   transactions: readonly Transaction[],
+  nextScheduledDate?: Date | null,
+  overdueGraceDays = DEFAULT_OVERDUE_PAYDAY_GRACE_DAYS,
 ): boolean {
   const scheduledMs = scheduledDate.getTime();
-  const windowMs = 3 * 24 * 60 * 60 * 1000;
+  const earlyBoundMs = scheduledMs - EARLY_PAYDAY_MATCH_DAYS * DAY_MS;
+  const maxLateDays = nextScheduledDate
+    ? Math.max(
+        0,
+        Math.min(
+          overdueGraceDays,
+          Math.round((nextScheduledDate.getTime() - scheduledMs) / DAY_MS) -
+            (EARLY_PAYDAY_MATCH_DAYS + 1),
+        ),
+      )
+    : overdueGraceDays;
+  const lateBoundMs = scheduledMs + maxLateDays * DAY_MS;
+
   for (const tx of transactions) {
     if (tx.type !== 'INCOME' || tx.incomeSourceId !== sourceId) {
       continue;
@@ -308,7 +328,8 @@ function isPaydayReceived(
       0,
       0,
     );
-    if (Math.abs(txNoon.getTime() - scheduledMs) <= windowMs) {
+    const txMs = txNoon.getTime();
+    if (txMs >= earlyBoundMs && txMs <= lateBoundMs) {
       return true;
     }
   }
@@ -316,18 +337,34 @@ function isPaydayReceived(
 }
 
 /**
- * Computes chronological upcoming paydays across all active income sources.
+ * Computes chronological upcoming paydays across all active income sources,
+ * retaining unreceived overdue paydays within `overdueGraceDays` (default 7 days).
  */
 export function getUpcomingPaydays(params: {
   sources: readonly IncomeSource[];
   transactions: readonly Transaction[];
   fromDate?: Date;
   count?: number;
+  overdueGraceDays?: number;
 }): UpcomingPayday[] {
   const now = params.fromDate ?? new Date();
   const todayNoon = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0, 0);
   const todayStr = formatCalendarDateString(todayNoon);
   const maxCount = params.count ?? 6;
+  const graceDays = Math.max(
+    0,
+    Math.trunc(params.overdueGraceDays ?? DEFAULT_OVERDUE_PAYDAY_GRACE_DAYS),
+  );
+  const overdueCutoffNoon = new Date(
+    todayNoon.getFullYear(),
+    todayNoon.getMonth(),
+    todayNoon.getDate() - graceDays,
+    12,
+    0,
+    0,
+    0,
+  );
+  const overdueCutoffStr = formatCalendarDateString(overdueCutoffNoon);
 
   const occurrences: UpcomingPayday[] = [];
 
@@ -338,25 +375,16 @@ export function getUpcomingPaydays(params: {
 
     const expectedAmountMinor = getExpectedPayoutMinor(source);
     const seenDates = new Set<string>();
+    const candidateDates: string[] = [];
     const anchorStr = source.anchorDate?.trim();
     const parsedAnchor = anchorStr ? parseCalendarDate(anchorStr) : null;
 
-    if (parsedAnchor && anchorStr && anchorStr >= todayStr) {
+    if (parsedAnchor && anchorStr && anchorStr >= overdueCutoffStr) {
       seenDates.add(anchorStr);
-      const daysUntil = Math.round(
-        (parsedAnchor.getTime() - todayNoon.getTime()) / (24 * 60 * 60 * 1000),
-      );
-      occurrences.push({
-        source,
-        date: anchorStr,
-        expectedAmountMinor,
-        daysUntil,
-        isToday: anchorStr === todayStr,
-        isReceived: isPaydayReceived(source.id, parsedAnchor, params.transactions),
-      });
+      candidateDates.push(anchorStr);
     }
 
-    for (let monthOffset = 0; monthOffset <= 3; monthOffset += 1) {
+    for (let monthOffset = -1; monthOffset <= 3; monthOffset += 1) {
       const targetMonth = new Date(now.getFullYear(), now.getMonth() + monthOffset, 1, 12, 0, 0, 0);
       const paydates = getScheduledPaydatesForSourceInMonth(
         source,
@@ -365,25 +393,49 @@ export function getUpcomingPaydays(params: {
       );
 
       for (const dateStr of paydates) {
-        if (dateStr < todayStr || (parsedAnchor && anchorStr && dateStr < anchorStr) || seenDates.has(dateStr)) {
+        if (
+          dateStr < overdueCutoffStr ||
+          (parsedAnchor && anchorStr && dateStr < anchorStr) ||
+          seenDates.has(dateStr)
+        ) {
           continue;
         }
         seenDates.add(dateStr);
-        const parsed = parseCalendarDate(dateStr);
-        if (!parsed) continue;
-        const daysUntil = Math.round(
-          (parsed.getTime() - todayNoon.getTime()) / (24 * 60 * 60 * 1000),
-        );
-        const isReceived = isPaydayReceived(source.id, parsed, params.transactions);
-        occurrences.push({
-          source,
-          date: dateStr,
-          expectedAmountMinor,
-          daysUntil,
-          isToday: dateStr === todayStr,
-          isReceived,
-        });
+        candidateDates.push(dateStr);
       }
+    }
+
+    candidateDates.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+    for (let i = 0; i < candidateDates.length; i += 1) {
+      const dateStr = candidateDates[i];
+      const parsed = parseCalendarDate(dateStr);
+      if (!parsed) continue;
+
+      const nextDateStr = candidateDates[i + 1];
+      const nextParsed = nextDateStr ? parseCalendarDate(nextDateStr) : null;
+      const isReceived = isPaydayReceived(
+        source.id,
+        parsed,
+        params.transactions,
+        nextParsed,
+        graceDays,
+      );
+      const isPast = dateStr < todayStr;
+      if (isPast && isReceived) {
+        continue;
+      }
+
+      const daysUntil = Math.round((parsed.getTime() - todayNoon.getTime()) / DAY_MS);
+      occurrences.push({
+        source,
+        date: dateStr,
+        expectedAmountMinor,
+        daysUntil,
+        isToday: dateStr === todayStr,
+        isReceived,
+        isOverdue: isPast,
+      });
     }
   }
 

@@ -62,13 +62,120 @@ describe('Payday Calendar & Debts/Credit-Card Math', () => {
       '2027-01-22',
     ]);
 
-    // On Nov 28, 2026 (day after Nov 27), next payday rolls over to Dec's 2nd Friday (2026-12-11)
+    // On Nov 28, 2026 (1 day after unreceived Nov 27), getNextPayday keeps the overdue Nov 27
+    // payday so the user can still click Receive Pay, while the Safe-to-Spend horizon advances.
+    const nov28 = new Date(2026, 10, 28, 12, 0, 0, 0);
     const next = getNextPayday({
       sources: [job2],
       transactions: [],
-      fromDate: new Date(2026, 10, 28, 12, 0, 0, 0),
+      fromDate: nov28,
     });
-    expect(next?.date).toBe('2026-12-11');
+    expect(next?.date).toBe('2026-11-27');
+    expect(next?.isOverdue).toBe(true);
+    expect(next?.daysUntil).toBe(-1);
+
+    const horizon = getNextPaydayHorizonDate({
+      sources: [job2],
+      transactions: [],
+      fromDate: nov28,
+    });
+    expect(horizon).toBe('2026-12-11');
+
+    // Past the 7-day grace window (Dec 5), unreceived Nov 27 rolls over cleanly to Dec 11
+    const nextAfterGrace = getNextPayday({
+      sources: [job2],
+      transactions: [],
+      fromDate: new Date(2026, 11, 5, 12, 0, 0, 0),
+    });
+    expect(nextAfterGrace?.date).toBe('2026-12-11');
+    expect(nextAfterGrace?.isOverdue).toBe(false);
+  });
+
+  it('retains month-boundary overdue paydays and clears them when paid late without affecting the next cycle', () => {
+    const semiMonthly = incomeSourceSchema.parse({
+      id: 'job-semi',
+      name: 'BloomGardens',
+      expectedMonthlyMinor: 6_000_000,
+      typicalPayoutMinor: 3_000_000,
+      accountId: 'account-bank',
+      paySchedule: 'SEMI_MONTHLY',
+      payDays: [15, 30],
+    });
+
+    // On Jan 2, 2027, unreceived Dec 30, 2026 stays visible as overdue
+    const jan2 = new Date(2027, 0, 2, 12, 0, 0, 0);
+    const upcomingOnJan2 = getUpcomingPaydays({
+      sources: [semiMonthly],
+      transactions: [],
+      fromDate: jan2,
+      count: 3,
+    });
+    expect(upcomingOnJan2.map((p) => [p.date, p.isOverdue, p.daysUntil])).toEqual([
+      ['2026-12-30', true, -3],
+      ['2027-01-15', false, 13],
+      ['2027-01-30', false, 28],
+    ]);
+
+    // Logging Dec 30's payout 5 days late on Jan 4 clears Dec 30 without marking Jan 15 received
+    const jan4 = new Date(2027, 0, 4, 12, 0, 0, 0);
+    const upcomingAfterLatePay = getUpcomingPaydays({
+      sources: [semiMonthly],
+      transactions: [
+        {
+          id: 'tx-late-dec30',
+          type: 'INCOME',
+          amountMinor: 3_000_000,
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          categoryId: 'cat-salary',
+          incomeSourceId: 'job-semi',
+          occurredAt: '2027-01-04T09:00:00.000Z',
+          createdAt: '2027-01-04T09:00:00.000Z',
+        },
+      ],
+      fromDate: jan4,
+      count: 2,
+    });
+    expect(upcomingAfterLatePay.map((p) => [p.date, p.isOverdue, p.isReceived])).toEqual([
+      ['2027-01-15', false, false],
+      ['2027-01-30', false, false],
+    ]);
+  });
+
+  it('prevents weekly late payouts from falsely clearing the following week', () => {
+    const weeklyJob = incomeSourceSchema.parse({
+      id: 'job-weekly',
+      name: 'Weekly Gig',
+      expectedMonthlyMinor: 4_000_000,
+      typicalPayoutMinor: 1_000_000,
+      accountId: 'account-bank',
+      paySchedule: 'WEEKLY',
+      anchorDate: '2027-01-01',
+    });
+
+    const upcoming = getUpcomingPaydays({
+      sources: [weeklyJob],
+      transactions: [
+        {
+          id: 'tx-weekly-late',
+          type: 'INCOME',
+          amountMinor: 1_000_000,
+          currency: DEFAULT_CURRENCY,
+          accountId: 'account-bank',
+          categoryId: 'cat-salary',
+          incomeSourceId: 'job-weekly',
+          occurredAt: '2027-01-04T10:00:00.000Z', // 3 days after Jan 1, 4 days before Jan 8
+          createdAt: '2027-01-04T10:00:00.000Z',
+        },
+      ],
+      fromDate: new Date(2027, 0, 5, 12, 0, 0, 0),
+      count: 2,
+    });
+
+    expect(upcoming.map((p) => [p.date, p.isOverdue, p.isReceived])).toEqual([
+      ['2027-01-08', false, false],
+      ['2027-01-15', false, false],
+    ]);
   });
 
   it('merges 15th/30th and 2nd/4th Friday paydays chronologically and marks logged paydays received', () => {

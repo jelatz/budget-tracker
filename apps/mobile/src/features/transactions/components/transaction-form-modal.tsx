@@ -310,7 +310,8 @@ export function TransactionFormModal({
   const [merchantInput, setMerchantInput] = useState('');
   const [noteInput, setNoteInput] = useState('');
 
-  // Inline custom category creator state
+  // Inline custom category creator & select dropdown state
+  const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
   const [showCustomCategoryForm, setShowCustomCategoryForm] = useState(false);
   const [customCategoryName, setCustomCategoryName] = useState('');
   const [customCategoryColor, setCustomCategoryColor] = useState<string>(
@@ -379,6 +380,7 @@ export function TransactionFormModal({
     setAmountError(null);
     setDateTouched(false);
     setDateError(null);
+    setCategoryMenuOpen(false);
     setShowCustomCategoryForm(false);
     setCustomCategoryName('');
     setCustomCategoryColor(
@@ -405,6 +407,11 @@ export function TransactionFormModal({
     return rankCategoriesByFrequency(categories, type);
   }, [categories, type]);
 
+  const selectedCategory = useMemo(
+    () => filteredCategories.find((c) => c.id === categoryId) ?? null,
+    [filteredCategories, categoryId],
+  );
+
   const parsedAmountMinor = useMemo(
     () => parseDecimalToMinorUnits(amountInput),
     [amountInput],
@@ -423,6 +430,7 @@ export function TransactionFormModal({
     }
     setType(nextType);
     setFormError(null);
+    setCategoryMenuOpen(false);
 
     if (nextType === 'TRANSFER') {
       setToAccountId((prev) =>
@@ -474,6 +482,7 @@ export function TransactionFormModal({
       setCategoryId(created.id);
       setCustomCategoryName('');
       setShowCustomCategoryForm(false);
+      setCategoryMenuOpen(false);
     } catch (error: unknown) {
       setCustomCategoryError(
         getUserErrorMessage(error, 'Failed to create category.'),
@@ -793,7 +802,7 @@ export function TransactionFormModal({
                     spellCheck={false}
                     editable={!isBusy}
                     style={TABULAR_NUMS_STYLE}
-                    className={`h-12 px-4 rounded-xl bg-ledger-canvas dark:bg-ledger-subtle-dark border text-ledger-ink dark:text-ledger-ink-dark text-sm font-medium ${
+                    className={`h-12 px-4 rounded-xl bg-ledger-canvas dark:bg-ledger-subtle-dark border text-ledger-ink dark:text-ledger-ink-dark text-base font-medium ${
                       dateTouched && dateError
                         ? 'border-ledger-terracotta dark:border-ledger-terracotta-dark'
                         : 'border-ledger-border-strong dark:border-ledger-border-strong-dark'
@@ -855,27 +864,29 @@ export function TransactionFormModal({
               {/* Category Section (Expense / Income only) */}
               {type !== 'TRANSFER' && (
                 <View className="gap-2">
-                  <View className="flex-row flex-wrap items-center justify-between gap-2">
-                    <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                  <View className="flex-row items-center justify-between gap-2">
+                    <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
                       Category
                     </ThemedText>
 
                     <Pressable
                       onPress={() => {
                         setShowCustomCategoryForm((prev) => !prev);
+                        setCategoryMenuOpen(false);
                         setCustomCategoryError(null);
                       }}
                       disabled={isBusy}
+                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                       accessibilityRole="button"
                       accessibilityLabel={
                         showCustomCategoryForm
                           ? 'Close new category form'
                           : 'Create new category'
                       }
-                      className="min-h-[44px] px-3.5 py-2 rounded-xl bg-ledger-subtle dark:bg-ledger-subtle-dark border border-ledger-border dark:border-ledger-border-dark items-center justify-center active:opacity-75"
+                      className="px-2 py-1 rounded-lg active:opacity-70"
                     >
-                      <ThemedText className="text-xs font-semibold text-ledger-ink dark:text-ledger-ink-dark">
-                        {showCustomCategoryForm ? 'Close' : '+ New Category'}
+                      <ThemedText className="text-xs font-semibold text-brand-500 dark:text-brand-400">
+                        {showCustomCategoryForm ? 'Cancel' : '+ New'}
                       </ThemedText>
                     </Pressable>
                   </View>
@@ -897,7 +908,7 @@ export function TransactionFormModal({
                         accessibilityLabel="New category name"
                         editable={!isBusy}
                         maxLength={40}
-                        className="h-12 px-3.5 rounded-xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-sm"
+                        className="h-12 px-3.5 rounded-xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-base"
                       />
 
                       {customCategoryError ? (
@@ -910,7 +921,7 @@ export function TransactionFormModal({
                       ) : null}
 
                       <View className="gap-1.5">
-                        <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                        <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
                           Color Swatch
                         </ThemedText>
                         <View className="flex-row flex-wrap gap-2">
@@ -945,12 +956,12 @@ export function TransactionFormModal({
                         disabled={isBusy}
                         accessibilityRole="button"
                         accessibilityLabel="Save new category"
-                        className="min-h-[44px] px-4 py-2 rounded-xl bg-brand-500 active:bg-brand-600 dark:bg-brand-400 items-center justify-center"
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-ledger-action dark:bg-ledger-action-dark items-center justify-center active:opacity-85"
                       >
                         {createCategoryMutation.isPending ? (
-                          <ActivityIndicator size="small" color={theme.onPrimary} />
+                          <ActivityIndicator size="small" color={theme.onActionPrimary} />
                         ) : (
-                          <ThemedText className="text-xs font-bold text-ledger-canvas dark:text-brand-900">
+                          <ThemedText className="text-xs font-bold text-ledger-on-action dark:text-ledger-on-action-dark">
                             Create Category
                           </ThemedText>
                         )}
@@ -958,39 +969,112 @@ export function TransactionFormModal({
                     </View>
                   )}
 
-                  <View className="flex-row flex-wrap gap-2">
-                    {filteredCategories.map((cat) => {
-                      const isSelected = categoryId === cat.id;
-                      return (
-                        <Pressable
-                          key={cat.id}
-                          onPress={() => {
-                            setCategoryId(cat.id);
-                            if (formError) setFormError(null);
-                          }}
-                          disabled={isBusy}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Select category ${cat.name}`}
-                          accessibilityState={{ selected: isSelected }}
-                          className={`min-h-[44px] px-3.5 py-2 rounded-xl border items-center justify-center ${
-                            isSelected
-                              ? 'bg-brand-50 dark:bg-brand-950 border-brand-500 dark:border-brand-400'
-                              : 'bg-ledger-subtle dark:bg-ledger-subtle-dark border-ledger-border dark:border-ledger-border-dark active:opacity-75'
-                          }`}
-                        >
-                          <ThemedText
-                            className={`text-xs font-semibold ${
-                              isSelected
-                                ? 'text-brand-500 dark:text-brand-400'
-                                : 'text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary'
-                            }`}
-                          >
-                            {cat.name}
-                          </ThemedText>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
+                  {/* Select Trigger */}
+                  <Pressable
+                    onPress={() => {
+                      if (isBusy) return;
+                      setCategoryMenuOpen((prev) => !prev);
+                    }}
+                    disabled={isBusy}
+                    accessibilityRole="button"
+                    accessibilityLabel="Select category"
+                    accessibilityState={{
+                      expanded: categoryMenuOpen,
+                      disabled: isBusy,
+                    }}
+                    className={`h-12 px-3.5 rounded-xl bg-ledger-canvas dark:bg-ledger-subtle-dark border flex-row items-center justify-between gap-2 active:opacity-80 ${
+                      categoryMenuOpen
+                        ? 'border-brand-500 dark:border-brand-400'
+                        : 'border-ledger-border-strong dark:border-ledger-border-strong-dark'
+                    }`}
+                  >
+                    <View className="flex-row items-center gap-2.5 flex-1 min-w-0">
+                      {selectedCategory ? (
+                        <View
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: selectedCategory.color }}
+                        />
+                      ) : null}
+                      <ThemedText
+                        numberOfLines={1}
+                        className={`text-base font-medium flex-1 ${
+                          selectedCategory
+                            ? 'text-ledger-ink dark:text-ledger-ink-dark'
+                            : 'text-ledger-ink-muted dark:text-ledger-ink-dark-muted'
+                        }`}
+                      >
+                        {selectedCategory?.name ?? 'Select a category'}
+                      </ThemedText>
+                    </View>
+                    <AppIcon
+                      name={categoryMenuOpen ? 'chevronUp' : 'chevronDown'}
+                      size={18}
+                      color={theme.textSecondary}
+                    />
+                  </Pressable>
+
+                  {/* Flat Dropdown List */}
+                  {categoryMenuOpen ? (
+                    <View className="rounded-xl bg-ledger-surface dark:bg-ledger-surface-dark border border-ledger-border dark:border-ledger-border-dark overflow-hidden">
+                      <ScrollView
+                        nestedScrollEnabled
+                        keyboardShouldPersistTaps="handled"
+                        showsVerticalScrollIndicator
+                        style={{ maxHeight: 220 }}
+                      >
+                        {filteredCategories.map((cat, index) => {
+                          const isSelected = categoryId === cat.id;
+                          return (
+                            <View key={cat.id}>
+                              {index > 0 ? (
+                                <View className="h-[1px] bg-ledger-border dark:bg-ledger-border-dark ml-3.5" />
+                              ) : null}
+                              <Pressable
+                                onPress={() => {
+                                  setCategoryId(cat.id);
+                                  setCategoryMenuOpen(false);
+                                  if (formError) setFormError(null);
+                                }}
+                                disabled={isBusy}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Select category ${cat.name}`}
+                                accessibilityState={{ selected: isSelected }}
+                                className={`min-h-[44px] px-3.5 py-2.5 flex-row items-center justify-between gap-2.5 active:opacity-75 ${
+                                  isSelected
+                                    ? 'bg-brand-50 dark:bg-brand-950'
+                                    : ''
+                                }`}
+                              >
+                                <View className="flex-row items-center gap-2.5 flex-1 min-w-0">
+                                  <View
+                                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: cat.color }}
+                                  />
+                                  <ThemedText
+                                    numberOfLines={1}
+                                    className={`text-sm flex-1 ${
+                                      isSelected
+                                        ? 'font-semibold text-brand-500 dark:text-brand-400'
+                                        : 'font-medium text-ledger-ink dark:text-ledger-ink-dark'
+                                    }`}
+                                  >
+                                    {cat.name}
+                                  </ThemedText>
+                                </View>
+                                {isSelected ? (
+                                  <AppIcon
+                                    name="check"
+                                    size={16}
+                                    color={theme.primary}
+                                  />
+                                ) : null}
+                              </Pressable>
+                            </View>
+                          );
+                        })}
+                      </ScrollView>
+                    </View>
+                  ) : null}
                 </View>
               )}
 
@@ -1079,12 +1163,12 @@ export function TransactionFormModal({
                     accessibilityLabel="Store or paid to"
                     editable={!isBusy}
                     maxLength={80}
-                    className="h-12 px-4 rounded-xl bg-ledger-canvas dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-sm"
+                    className="h-12 px-4 rounded-xl bg-ledger-canvas dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-base"
                   />
                 </View>
 
                 <View className={isWide ? 'flex-1 min-w-0 gap-1.5' : 'gap-1.5'}>
-                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-muted dark:text-ledger-ink-dark-muted">
+                  <ThemedText className="text-[11px] font-semibold uppercase tracking-wider text-ledger-ink-secondary dark:text-ledger-ink-dark-secondary">
                     Note (Optional)
                   </ThemedText>
                   <TextInput
@@ -1095,7 +1179,7 @@ export function TransactionFormModal({
                     accessibilityLabel="Transaction note"
                     editable={!isBusy}
                     maxLength={280}
-                    className="h-12 px-4 rounded-xl bg-ledger-canvas dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-sm"
+                    className="h-12 px-4 rounded-xl bg-ledger-canvas dark:bg-ledger-subtle-dark border border-ledger-border-strong dark:border-ledger-border-strong-dark text-ledger-ink dark:text-ledger-ink-dark text-base"
                   />
                 </View>
               </View>
@@ -1113,14 +1197,14 @@ export function TransactionFormModal({
                   disabled={isBusy}
                   accessibilityRole="button"
                   accessibilityLabel={submitLabel}
-                  className={`min-h-[44px] py-3 rounded-xl bg-brand-500 active:bg-brand-600 dark:bg-brand-400 items-center justify-center ${
+                  className={`min-h-[44px] py-3 rounded-xl bg-ledger-action dark:bg-ledger-action-dark items-center justify-center active:opacity-85 ${
                     isWide ? 'min-w-[200px] px-6' : 'w-full'
                   } ${isBusy ? 'opacity-70' : ''}`}
                 >
                   {isSubmitting ? (
-                    <ActivityIndicator size="small" color={theme.onPrimary} />
+                    <ActivityIndicator size="small" color={theme.onActionPrimary} />
                   ) : (
-                    <ThemedText className="text-sm font-bold text-ledger-canvas dark:text-brand-900">
+                    <ThemedText className="text-sm font-bold text-ledger-on-action dark:text-ledger-on-action-dark">
                       {submitLabel}
                     </ThemedText>
                   )}
